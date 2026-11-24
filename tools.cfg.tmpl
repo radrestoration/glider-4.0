@@ -1,0 +1,30 @@
+# External tools for the Glider build and run scripts.
+#
+# Copy this file to tools.cfg (not checked in) and set what you need.
+# Without tools.cfg - or for anything left unset - each tool is run by
+# its plain name from your PATH.
+#
+# One NAME=value a line, no spaces around '=': the Makefile includes
+# this file and the run-*.sh scripts source it, so it must read the same
+# to make and to the shell. Use absolute paths, or ~/ at the start.
+
+# cc65 (ca65, ld65). CC65_HOME is cc65's own variable: with it set,
+# CA65/LD65 default to its bin/. An installed cc65 needs neither.
+#CC65_HOME=~/c64/cc65
+#CA65=ca65
+#LD65=ld65
+
+# b-em (BBC). BEM_DIR: run it from this directory (where its roms/ are),
+# e.g. BEM_DIR=~/bbc/b-em with BEM=./b-em
+#BEM=b-em
+#BEM_DIR=
+
+# VICE: x64sc runs the C64 version, c1541 makes its discs
+#X64SC=x64sc
+#C1541=c1541
+
+# lzsa (LZSA2 packer for the disc files: github.com/emmanuel-marty/lzsa, `make CC=gcc`)
+#LZSA=~/retro/tools/lzsa/lzsa
+
+# python3 (the build tools and tests)
+#PYTHON=python3

@@ -1,0 +1,4 @@
+build/*
+mockup/*
+art/*
+*__pycache__*

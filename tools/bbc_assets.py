@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""BBC Master assets: pre-shifted sprites for sideways bank 6 and the address
+tables of source/platform/bbc (screen rows, clean-room columns, sprite directory).
+
+Outputs to build/bbc/: SPR6, bbc_data.inc, BURN, Gknn (BBC copies of build/data's
+group files), disc/ (the packed disc files: Gknn and B0-B9 = BG0-BG9, LZSA2 - see
+lzsa2.py; each is loaded to end at &5800 and unpacked by source/core/lzsa2.s)
+SPR6: per image (glideRct 0-9, shadoRct 0-1, 8 shifts each) the column-trimmed
+keep/data bytes (make_mockup.sprite_image), plus each image's per-column
+(top, count) descriptor, all in the bank; then the unshifted rubber band (BANDSRC).
+Clean room: column-major, 344 lines per byte column, columns 0-39 in bank 4,
+40-63 in bank 5, both from &8002 (&8000-&8001 = zero guard).
+
+Cycle objects (candle flames, outlets, grease, drips, toast, ball, fish): their
+pictures never move sideways, so each room's set is pre-shifted for where it sits and
+appended to the BBC copy of the group file, as a chunk list the game copies into the
+picture cache at room entry (main.s HAL_ROOMREADY): bank 5 &BA00-&BFFF (CBASE, CHDR,
+pictures) and bank 4 &B5C2-&BFFF (pictures, above room columns 0-39).  The room's cycle
+block header (make_data.cycles) gets the list's file offset.
+  chunk list: [bank, addr lo, addr hi, len lo, len hi, bytes...]..., 0
+  CBASE (&BC00, 16 bytes): per cycle slot, cache image of its kind's picture 0
+    (picture p = CBASE + p, the order of source/core/cycles.s FRAMEOF); CBASE[14]:
+    the enemies' picture 0 (ANIM_PICS order = source/core/anim.s DA_FRAME)
+  SHREDI (&BC10, 8 bytes): per x & 7, cache image of the shredded glider ($FF: none)
+    (shredIt: drawn at the shredder's eventRect.left + 12, so one shift per shredder)
+  CHDR (&BC18, 4 bytes per image, at most CACHE_MAX): W, bank, addr lo, addr hi;
+    at addr: W (top, count) pairs, then the column bytes (make_mockup.sprite_image).
+    Images 0-2 are the rubber band (main.s BANDINIT / BANDMAKE, shifted at runtime
+    from BANDSRC), 3 the floating score (render.s FLOATMAKE); the room's start at
+    BAND_IMGS.
+BURN: the burning glider (glideRct 24-27, 8 shifts each: 9.6 KB), loaded at boot into
+the Master's shadow RAM &3000-&57FF (unused: only &5800-&7FFF is the shadow screen).
+  &3000: per image (frame * 8 + shift) W, addr lo, addr hi, length / 2; images from
+  &3080 as in the cache.  The renderer copies one at a time to bank 5 (main.s BURNBUF).
+"""
+import os
+import struct
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import make_data as md  # noqa: E402
+import make_mockup as mm  # noqa: E402
+import lzsa2  # noqa: E402
+import render_room as rr  # noqa: E402
+
+OUT = os.path.join(md.ROOT, "build", "bbc")
+BANK4_COLS = 40
+LOADBUF_MAX = 0x2800            # main RAM &3000-&57FF
+CBASE, SHREDI, CHDR, CACHE_MAX, BAND_IMGS = 0xBC00, 0xBC10, 0xBC18, 48, 4
+ANBASE_SLOT = 14                # CBASE[14]: the room's enemy picture 0 (platform.inc ANBASE)
+# enemies (source/core/anim.s: picture order, and why each is stored at one shift)
+ANIM_PICS = {
+    0: [((48, 0, 112, 22), 0), ((304, 0, 368, 22), 0)],                      # dart, crushed
+    1: [((160, 33 * k, 192, 33 * k + 32), (k & 1) * 4) for k in range(8)]
+       + [((304, 276, 336, 308), 0), ((304, 276, 336, 308), 4)],             # copter, crushed
+    2: [((112, 229, 144, 261), 0), ((112, 262, 144, 294), 0), ((112, 295, 144, 327), 0),
+        ((304, 309, 336, 341), 0)],                                          # balloon, popped
+}
+R_ANKIND, R_ANNUM = 11, 12
+BAND_RECTS = [(192, 155, 208, 162), (192, 163, 208, 170), (192, 171, 208, 178)]  # bandRct
+CACHE5 = (CHDR + 4 * CACHE_MAX, 0xC000)       # bank 5 pictures (FARBSS ends below &BA00)
+CACHE4 = (0x8002 + BANK4_COLS * md.LINES, 0xC000)
+R_ITEMS, R_NEV, R_EV = 26, 31, 64     # source/core/core.inc
+E_SHRED = 18
+BURN_RECTS = [(256, t, 304, t + 36) for t in (24, 61, 98, 135)]   # glideRct 24-27
+SHRED_RECT = (256, 172, 304, 208)       # DoSpecial shredding: bottom h lines of this
+# Mac srcRect[] (G-Initialize.p InitAllOtherGlobalVars) of the cycle pictures, in
+# FRAMEOF order per objectIs kind
+CYCLE_PICS = {
+    11: [(144, 189, 160, 201), (144, 202, 160, 214), (144, 215, 160, 227)],    # candle 48-50
+    25: [rr.SRC[25], (160, 290, 192, 315), (160, 316, 192, 341)],             # outlet 25 51 52
+    18: [rr.SRC[18], (112, 169, 144, 198), (112, 199, 144, 228)],             # grease 18 58 59
+    32: [(192, 0, 208, 13), (192, 14, 208, 27), (192, 28, 208, 41),
+         (192, 42, 208, 55), (192, 56, 208, 70)],                           # drip 53-57
+    33: [(304, 84 + 32 * i, 336, 115 + 32 * i) for i in range(6)],           # toast 60-65
+    34: [rr.SRC[34]],                                                       # ball
+    35: [(144, 109 + 17 * i, 160, 125 + 17 * i) for i in range(4)],          # fish 66-69
+}
+AT_EVENT = (32, 33, 34, 35)     # drawn at eventRect[tiedTo].left (else at the block's x)
+
+
+def houses():
+    """[(k, rooms)] for the house files H0, H1, ... in build/data"""
+    out, k = [], 0
+    while os.path.exists(os.path.join(md.ROOT, "build", "data", f"H{k}")):
+        out.append((k, open(os.path.join(md.ROOT, "build", "data", f"H{k}"), "rb").read()[0]))
+        k += 1
+    return out
+
+
+# ---- disc layout (make_disc.py uses the same): which side (drive 0 / 2) holds each
+# house file's groups + header, and each background.  Side 0 always: !BOOT, TITLE (+ screens), GAME,
+# BOOTI, SPR6, B5, BURN, SCORES, GOVER, house 0.
+SIDE_SECTORS = 798              # 800 less the catalogue
+SIDE_FILES = 31
+RESERVE = {"GLIDER": 0x2200, "GOVER": 0x2800, "TITLE": 0x3000}      # not built yet when this runs
+
+
+def secs(n):
+    return (n + 255) // 256
+
+
+DISC = os.path.join(OUT, "disc")
+PACKEND = 0x5800                # packed files end here (platform.inc)
+
+
+def pack_files():
+    """build/bbc/Gknn and build/data/BGn -> build/bbc/disc/Gknn, Bn (packed)"""
+    os.makedirs(DISC, exist_ok=True)
+    for f in os.listdir(DISC):
+        os.remove(os.path.join(DISC, f))
+    for k, nr in houses():
+        for g in range((nr + 1) // 2):
+            name = f"G{k}{g:02d}"
+            d = open(os.path.join(OUT, name), "rb").read()
+            # unpacked in place at LOADBUF: the block ends at &5800
+            open(os.path.join(DISC, name), "wb").write(lzsa2.pack(d, LOADBUF_MAX))
+    for n in range(10):
+        d = open(os.path.join(md.ROOT, "build", "data", f"BG{n}"), "rb").read()
+        assert len(d) <= 0x3ED0, "background: bank 7 &8000-&BECF (the decoder at &BED0)"
+        open(os.path.join(DISC, f"B{n}"), "wb").write(lzsa2.pack(d))   # -> bank 7
+
+
+def layout():
+    """-> {"G<k>": drive, "BG<n>": drive}, files per side"""
+    def size(*p):
+        if p[0] == "bbc" and p[1][0] == "G":
+            p = ("bbc", "disc", p[1])
+        if p[0] == "data" and p[1].startswith("BG"):
+            p = ("bbc", "disc", "B" + p[1][2:])
+        return os.path.getsize(os.path.join(md.ROOT, "build", *p))
+    side = {0: [0, 0], 2: [0, 0]}           # sectors, files
+    fixed = [RESERVE["GLIDER"], RESERVE["GOVER"], 0x200, size("bbc", "SPR6"),
+        0x1700, size("bbc", "BURN"), size("data", "SCORES"), 64, 0x100,   # .., DEC7
+        RESERVE["TITLE"], 0x600, 0x700, 0x700, 0x400,    # TITLE, TMENU, THELP1/2, TSPR
+        0x500, 0xC00]                                    # TCLOSE, TCSPR
+    side[0] = [sum(secs(n) for n in fixed), len(fixed)]
+    items = []
+    for k, nr in houses():
+        files = [f"G{k}{g:02d}" for g in range((nr + 1) // 2)]
+        sz = sum(secs(size("bbc", f)) for f in files) + secs(HDR)
+        items.append((sz, len(files) + 1, f"G{k}"))
+    for n in range(10):
+        items.append((secs(size("data", f"BG{n}")), 1, f"BG{n}"))
+    where = {}
+    for sz, nf, key in sorted(items, reverse=True):
+        for d in sorted(side, key=lambda d: side[d][0]):
+            if side[d][0] + sz <= SIDE_SECTORS and side[d][1] + nf <= SIDE_FILES:
+                side[d][0] += sz
+                side[d][1] += nf
+                where[key] = d
+                break
+        else:
+            raise ValueError(f"disc full: {key}")
+    return where, side
+
+
+HDR = 2 + 5 * 40                # make_data.HDR_SIZE
+
+
+def room_images(grp, slot, sheet, masks, base):
+    """a room's cycle / shredder / enemy pictures, pre-shifted for where they sit:
+    -> (blk, images [(width in bytes, descriptor + column bytes)], cbase [16], shredi [8]) or None;
+    image numbers in cbase / shredi are base + index (BBC: base BAND_IMGS; the C64: 0)"""
+    rec = grp[slot * 256:(slot + 1) * 256]
+    if rec[0] == 0xFF:
+        return None
+    off = rec[R_ITEMS] | rec[R_ITEMS + 1] << 8 | rec[R_ITEMS + 2] << 16
+    blk = off + struct.unpack_from("<H", rec, R_ITEMS + 3)[0]
+    n = grp[blk]
+    images, groups, cbase = [], {}, [0] * 16
+    for i in range(n):
+        e = blk + 12 + 18 * i
+        kind, tied = grp[e], grp[e + 1]
+        if kind not in CYCLE_PICS:
+            continue
+        x = struct.unpack_from("<h", grp, e + 4)[0]
+        if kind in AT_EVENT:
+            x = struct.unpack_from("<h", rec, R_EV + 12 * tied + 2)[0]
+        key = (kind, x & 7)
+        if key not in groups:
+            groups[key] = len(images)
+            for r in CYCLE_PICS[kind]:
+                data, wb, desc = mm.sprite_image(sheet, masks, r, x & 7)
+                assert wb <= 9, "main.s DESC holds 9 columns"
+                images.append((wb, bytes(b for tc in desc for b in tc) + data))
+        cbase[i] = base + groups[key]
+    shredi = [0xFF] * 8
+    for j in range(min(rec[R_NEV], 16)):
+        eff, _, l = struct.unpack_from("<BBh", rec, R_EV + 12 * j)
+        if eff == E_SHRED and shredi[(l + 12) & 7] == 0xFF:
+            shredi[(l + 12) & 7] = base + len(images)
+            data, wb, desc = mm.sprite_image(sheet, masks, SHRED_RECT, (l + 12) & 7)
+            images.append((wb, bytes(b for tc in desc for b in tc) + data))
+    if rec[R_ANNUM] and rec[R_ANNUM] < 0x80 and rec[R_ANKIND] in ANIM_PICS:
+        cbase[ANBASE_SLOT] = base + len(images)
+        for r, s in ANIM_PICS[rec[R_ANKIND]]:
+            data, wb, desc = mm.sprite_image(sheet, masks, r, s)
+            assert wb <= 9, "main.s DESC holds 9 columns"
+            images.append((wb, bytes(b for tc in desc for b in tc) + data))
+    return blk, images, cbase, shredi
+
+
+def room_cache(grp, slot, sheet, masks):
+    """-> (block offset in grp, chunk list bytes) or None: the room's cycle pictures"""
+    got = room_images(grp, slot, sheet, masks, BAND_IMGS)
+    if got is None:
+        return None
+    blk, images, cbase, shredi = got
+    if not images:
+        return None
+    assert BAND_IMGS + len(images) <= CACHE_MAX, f"{len(images)} cycle pictures in one room"
+    regions = {5: [CACHE5[0], bytearray()], 4: [CACHE4[0], bytearray()]}
+    hdr = bytearray()
+    place = [None] * len(images)
+    for k in sorted(range(len(images)), key=lambda k: -len(images[k][1])):   # biggest first
+        wb, b = images[k]
+        for bank in (4, 5):
+            start, buf = regions[bank]
+            lim = CACHE4[1] if bank == 4 else CACHE5[1]
+            if start + len(buf) + len(b) <= lim:
+                place[k] = (bank, start + len(buf))
+                buf += b
+                break
+        else:
+            raise ValueError("cycle pictures do not fit the cache")
+    for k, (wb, b) in enumerate(images):
+        bank, a = place[k]
+        hdr += bytes([wb, bank, a & 0xFF, a >> 8])
+    hdr += bytes(4 * (CACHE_MAX - BAND_IMGS) - len(hdr))
+    out = bytearray()
+
+    def chunk(bank, addr, b):
+        out.extend(bytes([bank, addr & 0xFF, addr >> 8]) + struct.pack("<H", len(b)) + b)
+
+    chunk(5, CBASE, bytes(cbase) + bytes(shredi))
+    chunk(5, CHDR + 4 * BAND_IMGS, hdr + bytes(regions[5][1]))
+    if regions[4][1]:
+        chunk(4, CACHE4[0], bytes(regions[4][1]))
+    out.append(0)
+    return blk, bytes(out), sum(len(b) for _, b in images)
+
+
+def burn_file(sheet, masks):
+    hdr, body = bytearray(), bytearray()
+    for r in BURN_RECTS:
+        for s in range(8):
+            data, wb, desc = mm.sprite_image(sheet, masks, r, s)
+            b = bytes(x for tc in desc for x in tc) + data
+            assert len(b) % 2 == 0 and len(b) <= 0x142, "platform.inc BURNBUF (to FLTBUF)"
+            a = 0x3080 + len(body)
+            hdr += bytes([wb, a & 0xFF, a >> 8, len(b) // 2])
+            body += b
+    out = bytes(hdr) + bytes(0x80 - len(hdr)) + bytes(body)
+    assert len(out) <= 0x2610, "shadow RAM &3000-&560F (BOOTI loads at &5610 and loads BURN)"
+    open(os.path.join(OUT, "BURN"), "wb").write(out)
+    return len(out)
+
+
+def group_copies():
+    """build/data/Gknn -> build/bbc/Gknn with each room's cycle pictures appended"""
+    art = rr.load_art()
+    sheet, masks = art[128], rr.sprite_masks(art)
+    worst = 0
+    for f in os.listdir(OUT):
+        if f[:1] == "G" and f[1:].isdigit():
+            os.remove(os.path.join(OUT, f))
+    for k, nr in houses():
+        for g in range((nr + 1) // 2):
+            name = f"G{k}{g:02d}"
+            grp = bytearray(open(os.path.join(md.ROOT, "build", "data", name), "rb").read())
+            for slot in range(min(2, nr - 2 * g)):
+                c = room_cache(grp, slot, sheet, masks)
+                if c is None:
+                    continue
+                blk, lst, size = c
+                worst = max(worst, size)
+                struct.pack_into("<H", grp, blk + 1, len(grp))
+                grp += lst
+            assert len(grp) <= LOADBUF_MAX, f"BBC group file {name}: {len(grp)} bytes"
+            open(os.path.join(OUT, name), "wb").write(grp)
+    return worst
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    art = rr.load_art()
+    # sprites: bank 6 = data + descriptors
+    sheet, masks = art[128], art[129]
+    bank = bytearray()
+    images, cache, dcache = [], {}, {}
+
+    def add(rect, s):
+        key = (rect, s)
+        if key not in cache:
+            data, wb, desc = mm.sprite_image(sheet, masks, rect, s)
+            daddr = 0x8000 + len(bank)
+            bank.extend(data)
+            dk = tuple(desc)
+            if dk not in dcache:
+                dcache[dk] = 0x8000 + len(bank)
+                for t, c in desc:
+                    bank.extend((t, c))
+            cache[key] = (daddr, wb, dcache[dk])
+        images.append(cache[key])
+
+    for r in md.GLIDE:
+        for s in range(8):
+            add(r, s)
+    g_shadow = len(images)
+    for r in md.SHADO:
+        for s in range(8):
+            add(r, s)
+    # rubber band, unshifted (main.s BANDMAKE): per frame, per line: mask hi, mask lo,
+    # data hi, data lo (16 pixels; data = art AND mask)
+    bandsrc = 0x8000 + len(bank)
+    for l, t, r, b in BAND_RECTS:
+        for y in range(t, b):
+            m = int("".join(str(int(v)) for v in masks[y, l:r]), 2)
+            d = int("".join(str(int(v)) for v in (sheet[y, l:r] & masks[y, l:r])), 2)
+            bank.extend([m >> 8, m & 0xFF, d >> 8, d & 0xFF])
+    assert len(bank) <= 0x4000, len(bank)
+    open(os.path.join(OUT, "SPR6"), "wb").write(bank)
+
+    L = ["; generated by tools/bbc_assets.py - do not edit",
+         "G_GLIDER = 0", f"G_SHADOW = {g_shadow}", f"BANDSRC = ${bandsrc:04X}       ; bank 6",
+         ".segment \"RODATA\""]
+
+    def table(name, vals):
+        L.append(f"{name}:")
+        for i in range(0, len(vals), 16):
+            L.append("        .byte " + ",".join(f"${v & 0xFF:02X}" for v in vals[i:i + 16]))
+
+    rows = [0x5800 + (r * 320) % 0x2800 for r in range(43)]
+    table("ROWLO", [a & 0xFF for a in rows])
+    table("ROWHI", [a >> 8 for a in rows])
+    table("COL8LO", [(c * 8) & 0xFF for c in range(64)])
+    table("COL8HI", [(c * 8) >> 8 for c in range(64)])
+    table("R8LO", [(r * 8) & 0xFF for r in range(43)])
+    table("R8HI", [(r * 8) >> 8 for r in range(43)])
+    # +2: zero guard at &8000-&8001 of banks 4 and 5 (OVERLAY reads two lines up)
+    vc = [0x8002 + (c if c < BANK4_COLS else c - BANK4_COLS) * md.LINES for c in range(64)]
+    table("VCOLLO", [a & 0xFF for a in vc])
+    table("VCOLHI", [a >> 8 for a in vc])
+    table("VCOLBANK", [4 if c < BANK4_COLS else 5 for c in range(64)])
+    table("IMG_LO", [i[0] & 0xFF for i in images])
+    table("IMG_HI", [i[0] >> 8 for i in images])
+    table("IMG_W", [i[1] for i in images])
+    table("IMG_DLO", [i[2] & 0xFF for i in images])
+    table("IMG_DHI", [i[2] >> 8 for i in images])
+
+    worst = group_copies()
+    pack_files()
+    art2 = rr.load_art()
+    nb = burn_file(art2[128], rr.sprite_masks(art2))
+    # GameOver letters (G-PlaySetUp.p 279: G a m e O v r, 34 x 45, srcCopy from the
+    # player sheet): per letter 45 lines x 5 bytes (bits past 34 unused) - gover.s
+    L.append(".segment \"GOVERD\"")
+    let = []
+    for t in (33, 77, 121, 165, 209, 253, 297):
+        for y in range(t, t + 45):
+            row = list(sheet[y, 375:409].astype(int)) + [0] * 6
+            let += [int("".join(map(str, row[i * 8:i * 8 + 8])), 2) for i in range(5)]
+    table("LETTERS", let)
+    L.append(".segment \"RODATA\"")
+    where, side = layout()
+    L.append("; disc layout: drive of each house file's groups + header, of each background")
+    table("GDRV", [where.get(f"G{k}", 0) for k in range(9)])
+    table("BGDRV", [where[f"BG{n}"] for n in range(10)])
+    open(os.path.join(OUT, "bbc_data.inc"), "w").write("\n".join(L) + "\n")
+    print(f"SPR6 {len(bank)} bytes, {len(images)} images; biggest room picture set {worst} bytes; "
+          f"BURN {nb} bytes; disc sectors/files side 0 {side[0]}, side 2 {side[2]}; {where}")
+
+
+if __name__ == "__main__":
+    main()
