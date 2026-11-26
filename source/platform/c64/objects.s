@@ -106,6 +106,7 @@ OB_INIT:
         sta OB_BMK
         sta OB_FMK
         sta OB_BK
+        sta SPRKEY              ; the build loaded over SPRTMP
         lda #$1D
         sta SCREEN_A+$3F8+6
         lda #$1E
@@ -197,7 +198,10 @@ ELBASE: .byte 0, EL_MAX
 
 ; draw every cycle object of the room into OB_BUF
 OB_DRAW:
-        jsr OB_VIEW
+        lda MIRROR              ; the glider's reflection first (mirror.s, in the room file; a room with
+        beq :+                  ;   a mirror need not have a picture table)
+        jsr MIRWIN
+:       jsr OB_VIEW
         lda PICTAB+1
         bne :+
         rts

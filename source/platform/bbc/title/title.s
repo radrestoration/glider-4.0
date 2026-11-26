@@ -50,6 +50,7 @@ XL:     .res 2                  ; the two sprites: x (lo, hi)
 XH:     .res 2
 GFXVARS
 SCOREVARS
+TSPRVARS
 LETUP:  .res 1
 SCBUF_END:
 
@@ -84,51 +85,7 @@ ENTRY:
         jsr SHOWMENU
         jsr SPRINIT
 
-; ===================================================================== menu loop
-LOOP:   jsr VSYNC
-        jsr VSYNC
-        jsr ANIM
-        jsr KEYS                ; A = key edges
-        tax
-        and #1                  ; up
-        beq @dn
-        lda MSEL
-        jsr INVBAR
-        lda MSEL
-        bne :+
-        lda #MENU_N
-:       sec
-        sbc #1
-        sta MSEL
-        jsr INVBAR
-        jmp LOOP
-@dn:    txa
-        and #2
-        beq @ok
-        lda MSEL
-        jsr INVBAR
-        ldx MSEL
-        inx
-        cpx #MENU_N
-        bcc :+
-        ldx #0
-:       stx MSEL
-        txa
-        jsr INVBAR
-        jmp LOOP
-@ok:    txa
-        and #4
-        beq LOOP
-        lda MSEL
-        beq STARTGAME
-        cmp #1
-        beq @hi
-        jsr HELP
-        jmp @back
-@hi:    jsr SCORES
-@back:  jsr SHOWMENU
-        jsr SPRINIT
-        jmp LOOP
+.include "title_loop.s"
 
 ; ---------------------------------------------------------------- chain to the game
 ; BOOTI (the game's start-up code) goes to &5610, below the screen; the game then runs
@@ -170,41 +127,7 @@ SHOWMENU:
         lda MSEL
         jmp INVBAR
 
-; A = item: invert its highlight bar (MENU_BX0..MENU_BX1 byte columns, MENU_H lines)
-INVBAR: tax
-        lda MENU_TOPS,x
-        sta T0
-        lda #MENU_H
-        sta T1
-@line:  lda T0
-        lsr
-        lsr
-        lsr
-        tax
-        clc
-        lda ROWLO,x
-        adc #<(MENU_BX0*8)
-        sta SCR
-        lda ROWHI,x
-        adc #>(MENU_BX0*8)
-        sta SCR+1
-        lda T0
-        and #7
-        tay
-        ldx #MENU_BX1-MENU_BX0+1
-:       lda (SCR),y
-        eor #$FF
-        sta (SCR),y
-        tya
-        clc
-        adc #8
-        tay
-        dex
-        bne :-
-        inc T0
-        dec T1
-        bne @line
-        rts
+.include "title_bar.s"
 
 ; the menu screen into bank 7
 LOADMENU:
@@ -307,292 +230,19 @@ INKEY:  eor #$FF
         cpx #$FF
         rts
 
+; vsync (Mode 4: CRTC R7 = 34, the pulse at line 272), then ~8 ms until the beam is past the flyers'
+; rows (58-81: 40 + 82 lines of 64 us = 7.8 ms), so ANIM draws them while the beam is elsewhere
 VSYNC:  lda #19
-        jmp OSBYTE
-
-; ===================================================================== flying sprites
-; the Mac's DoIdle: a glider (+4 px a frame) and a paper plane cross the room
-SPRINIT:
-        lda #<-48               ; glider
-        sta XL
-        lda #>-48
-        sta XH
-        lda #<-200              ; the plane starts later
-        sta XL+1
-        lda #>-200
-        sta XH+1
-        rts
-
-ANIM:   lda #7
-        jsr HAL_PAGE
-        lda #0
-        sta SPR_N
-:       jsr SPRSET              ; erase (copy the clean room back), move, draw
-        jsr SPRERASE
-        inc SPR_N
-        lda SPR_N
-        cmp #2
+        jsr OSBYTE
+        ldx #13                 ; 13 x 256 x 5 cycles at 2 MHz = 8.3 ms
+        ldy #0
+:       dey
         bne :-
-        lda #0
-        sta SPR_N
-:       jsr SPRMOVE
-        jsr SPRSET
-        jsr SPRDRAW
-        inc SPR_N
-        lda SPR_N
-        cmp #2
-        bne :-
-        rts
-
-; SPR_N -> SPX, SPR_WB, SPR_H, SPR_Y, SPP (frame for SPX & 4)
-SPRSET: ldx SPR_N
-        lda XL,x
-        sta SPX
-        lda XH,x
-        sta SPX+1
-        lda SPR_N
-        bne @p
-        lda #SPR0_WB
-        sta SPR_WB
-        lda #SPR0_H
-        sta SPR_H
-        lda #SPR0_Y
-        sta SPR_Y
-        lda #<(SPRBASE+SPR0_OFF)
-        sta SPP
-        lda #>(SPRBASE+SPR0_OFF)
-        sta SPP+1
-        jmp @fr
-@p:     lda #SPR1_WB
-        sta SPR_WB
-        lda #SPR1_H
-        sta SPR_H
-        lda #SPR1_Y
-        sta SPR_Y
-        lda #<(SPRBASE+SPR1_OFF)
-        sta SPP
-        lda #>(SPRBASE+SPR1_OFF)
-        sta SPP+1
-@fr:    lda SPX                 ; x & 4: the second frame (keep + data of both frames follow)
-        and #4
-        beq @c
-        lda SPR_WB              ; + 2 * WB * H
-        sta T0
-        lda #0
-        sta T1
-        ldx SPR_H
-        lda #0
-:       clc
-        adc T0
-        bcc :+
-        inc T1
-:       dex
-        bne :--
-        asl                     ; * 2
-        rol T1
-        clc
-        adc SPP
-        sta SPP
-        lda T1
-        adc SPP+1
-        sta SPP+1
-@c:     lda SPX                 ; first byte column = x >> 3 (arithmetic)
-        sta T0
-        lda SPX+1
-        sta T1
-        ldx #3
-:       lda T1
-        cmp #$80
-        ror T1
-        ror T0
         dex
         bne :-
-        lda T0
-        sta SPR_C
         rts
 
-; +4 pixels; past the right edge: back to the left, a while off screen
-SPRMOVE:
-        ldx SPR_N
-        clc
-        lda XL,x
-        adc #4
-        sta XL,x
-        lda XH,x
-        adc #0
-        sta XH,x
-        bmi @rts                ; still left of the screen (signed)
-        cmp #>320
-        bcc @rts
-        bne @wrap
-        lda XL,x
-        cmp #<320
-        bcc @rts
-@wrap:  lda #<-60
-        sta XL,x
-        lda #>-60
-        sta XH,x
-        lda SPR_N               ; (a different gap each time round)
-        bne @rts
-        lda #<-120
-        sta XL,x
-        lda #>-120
-        sta XH,x
-@rts:   rts
-
-; one row of the sprite on screen: SCR = address of byte column SPR_C on row SPR_Y + SPR_R
-; (16 bit: may be left of the screen; only 0..39 are touched)
-SPRROW: clc
-        lda SPR_Y
-        adc SPR_R
-        tay
-        lsr
-        lsr
-        lsr
-        tax                     ; cell row
-        tya
-        and #7
-        sta T2                  ; line in the cell
-        clc
-        lda ROWLO,x
-        adc T2
-        sta SCR
-        lda ROWHI,x
-        adc #0
-        sta SCR+1
-        lda SPR_C               ; + column * 8 (signed)
-        sta T0
-        lda #0
-        bit T0
-        bpl :+
-        lda #$FF
-:       sta T1
-        asl T0
-        rol T1
-        asl T0
-        rol T1
-        asl T0
-        rol T1
-        clc
-        lda SCR
-        adc T0
-        sta SCR
-        lda SCR+1
-        adc T1
-        sta SCR+1
-        rts
-
-; erase: the clean room (bank 7) back over the sprite's rectangle
-SPRERASE:
-        lda #0
-        sta SPR_R
-@row:   jsr SPRROW
-        lda SPR_C
-        sta T5                  ; column
-        ldx #0
-@col:   lda T5
-        bmi @skip
-        cmp #40
-        bcs @skip
-        lda SCR                 ; the clean copy is the screen + &2800
-        sta VP
-        lda SCR+1
-        clc
-        adc #$28
-        sta VP+1
-        ldy #0
-        lda (VP),y
-        sta (SCR),y
-@skip:  clc
-        lda SCR
-        adc #8
-        sta SCR
-        bcc :+
-        inc SCR+1
-:       inc T5
-        inx
-        cpx SPR_WB
-        bne @col
-        inc SPR_R
-        lda SPR_R
-        cmp SPR_H
-        bne @row
-        rts
-
-; draw: screen = (screen AND keep) OR data
-SPRDRAW:
-        lda #0
-        sta SPR_R
-@row:   jsr SPRROW
-        ldy SPR_R               ; keep row y: SPP + y * WB; data row: that + WB * H
-        lda #0
-        sta PTR
-        sta PTR+1
-        ldx SPR_R
-        beq @got
-:       clc
-        lda PTR
-        adc SPR_WB
-        sta PTR
-        bcc :+
-        inc PTR+1
-:       dex
-        bne :--
-@got:   clc
-        lda PTR
-        adc SPP
-        sta PTR
-        lda PTR+1
-        adc SPP+1
-        sta PTR+1               ; PTR = keep row
-        ldx SPR_H               ; P2 = data row = PTR + WB * H
-        lda PTR
-        sta P2
-        lda PTR+1
-        sta P2+1
-:       clc
-        lda P2
-        adc SPR_WB
-        sta P2
-        bcc :+
-        inc P2+1
-:       dex
-        bne :--
-        lda SPR_C
-        sta T5
-        ldx #0                  ; byte index in the row
-@col:   lda T5
-        bmi @skip
-        cmp #40
-        bcs @skip
-        txa
-        tay
-        lda (PTR),y             ; keep
-        ldy #0
-        and (SCR),y
-        sta T6
-        txa
-        tay
-        lda (P2),y              ; data
-        ora T6
-        ldy #0
-        sta (SCR),y
-@skip:  clc
-        lda SCR
-        adc #8
-        sta SCR
-        bcc :+
-        inc SCR+1
-:       inc T5
-        inx
-        cpx SPR_WB
-        bne @col
-        inc SPR_R
-        lda SPR_R
-        cmp SPR_H
-        beq @done
-        jmp @row
-@done:  rts
+.include "title_spr.s"
 
 ; ===================================================================== disc
 ; name A/X (":0.xxx" CR) -> FILEBLK, load at its own address (Y = 0: the packed file ends

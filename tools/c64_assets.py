@@ -58,6 +58,7 @@ def room_file(pair, slot, sheet, masks):
     cyc = bytearray(pair[ioff + ilen:ioff + ilen + 12 + 18 * cyc_n])
     got = ba.room_images(pair, slot, sheet, masks, 0)
     images = got[1] if got else []
+    mirror = mirror_rect(cyc)
     win = bytearray()
     pos = WIN0
     items_at = pos
@@ -80,6 +81,13 @@ def room_file(pair, slot, sheet, masks):
     out = bytearray(WIN1)
     out[:256] = rec
     out[WIN0:WIN0 + len(win)] = win
+    if mirror:
+        assert not has_enemies(rec), "a room with a mirror and enemies: mirror.s and the enemies' code share the window"
+        assert WIN0 + len(win) <= MIRCACHE_OFF, f"room with a mirror: {len(win)} bytes of data run into its cache"
+        ml, mt, mr, mb = mirror
+        for i in range(80):                              # MIRCOLM: byte column i - 8, pixel bits inside MIRL .. MIRR - 1
+            x0 = (i - 8) * 8
+            out[MIRCOLM_OFF + i] = sum(0x80 >> b for b in range(8) if ml <= x0 + b < mr)
     rec[R_ITEMS:R_ITEMS + 3] = items_at.to_bytes(3, "little")
     p = WIN1
     rec[R_LIT:R_LIT + 3] = p.to_bytes(3, "little")
@@ -92,10 +100,28 @@ def room_file(pair, slot, sheet, masks):
 
 
 ANWIN_OFF = 0x1000                                       # the enemies' code in a room file: $9800 (platform.inc ANWIN)
+# a room with a mirror uses that part of the window for the reflection (platform.inc MIRCACHE, MIRCOLM, MIRWIN)
+MIRCACHE_OFF, MIRCOLM_OFF, MIRWIN_OFF = 0x0960, 0x1220, 0x1270
 
 
 def has_enemies(rec):
     return rec[0] != 0xFF and 0 < rec[12] < 0x80          # R_ANNUM
+
+
+def mirror_rect(cyc):
+    """the cycle block's mirror (core cycles.s CYINIT: flags byte 3 bit 1, then l t r b, 16 bits each) or None"""
+    if len(cyc) < 12 or not cyc[3] & 2:
+        return None
+    return struct.unpack_from("<4h", cyc, 4)
+
+
+def has_mirror(data):
+    """a finished room file (record offsets patched): its cycle block follows the items block"""
+    if data[0] == 0xFF:
+        return False
+    ioff = int.from_bytes(data[R_ITEMS:R_ITEMS + 3], "little")
+    ilen = int.from_bytes(data[R_ITEMS + 3:R_ITEMS + 5], "little")
+    return mirror_rect(data[ioff + ilen:ioff + ilen + 12]) is not None
 
 
 BUILD_OFF = 0x3000                                       # the room build's code: $B800 (platform.inc BUILDWIN)
@@ -109,6 +135,10 @@ def add_code(data):
         code = open(os.path.join(OUT, "ANWIN.bin"), "rb").read()
         assert ANWIN_OFF + len(code) <= WIN1, f"enemy code {len(code)} bytes"
         out[ANWIN_OFF:ANWIN_OFF + len(code)] = code
+    if has_mirror(data):
+        code = open(os.path.join(OUT, "MIRWIN.bin"), "rb").read()
+        assert MIRWIN_OFF + len(code) <= WIN1, f"mirror code {len(code)} bytes"
+        out[MIRWIN_OFF:MIRWIN_OFF + len(code)] = code
     code = open(os.path.join(OUT, "BUILDWIN.bin"), "rb").read()
     assert len(data) <= BUILD_OFF, f"room file {len(data)} bytes runs into the build code"
     assert BUILD_OFF + len(code) <= 0x4000 - 0x0800 + 0x0800 and BUILD_OFF + len(code) <= 0x3800, "build code"

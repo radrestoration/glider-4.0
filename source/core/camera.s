@@ -1,8 +1,7 @@
 ; ===================================================================== camera (shared core)
 ; ===================================================================== camera
-; target: glider centre, 40 px look-ahead in the direction of travel; vertically the glider is
-; kept CAM_TOPMARGIN lines below the top of the window wherever the camera can follow, i.e.
-; "looking down" (core.inc); at most one cell per update
+; horizontally: glider centre, 40 px look-ahead in the direction of travel (the C64: proportional);
+; vertically: see CAMVERT (core.inc CAM_MARGIN); at most one cell per update either way
 CAMERA:
         lda FORVEL
         beq @keep
@@ -23,7 +22,12 @@ CAMERA:
         inc CAMX
         bne @ty
 :       dec CAMX
-@ty:    txa
+@ty:    jsr CAMVERT
+        lda CAMTY
+.ifdef CAM_VJUMP
+        sta CAMY                ; (the C64: straight there - its view is redrawn whole anyway, and a
+        rts                     ;   pan would show as several uneven jumps while the redraws catch up)
+.endif
         cmp CAMY
         beq @done
         bcc :+
@@ -37,8 +41,6 @@ CAMERA:
 ; C64: the view position is proportional to the glider's, so the camera crosses its
 ; 64-WIN_COLS cells while the glider crosses the room (it needs a full redraw per cell)
 CAM_KX = ((64-WIN_COLS)*1024 + 512-48-1) / (512-48)
-CAM_REACH = (43-WIN_ROWS)*8 + CAM_TOPMARGIN - CEILY    ; glider travel from the ceiling to full down
-CAM_KY = ((43-WIN_ROWS)*1024 + CAM_REACH-1) / CAM_REACH
 CAMTARGET:
         lda GX+1                ; tx = GX * KX / 1024 (cells), 0 if GX < 0
         bpl :+
@@ -52,25 +54,7 @@ CAMTARGET:
         cmp #64-WIN_COLS
         bcc @xs
         lda #64-WIN_COLS
-@xs:    sta T2
-        sec                     ; ty = (GY - CEILY) * KY / 1024
-        lda GY
-        sbc #<CEILY
-        sta T0
-        lda GY+1
-        sbc #>CEILY
-        sta T1
-        bpl :+
-        ldx #0
-        beq @ys
-:       lda #CAM_KY
-        jsr MULSH10
-        cmp #43-WIN_ROWS
-        bcc :+
-        lda #43-WIN_ROWS
-:       tax
-@ys:    lda T2
-        rts
+@xs:    rts
 
 ; T1:T0 (0..32767) * A >> 10 -> A (bits 10-17 of the product)
 MULSH10:
@@ -138,30 +122,91 @@ CAMTARGET:
         lda #64-WIN_COLS
         bne @xs
 @x0:    lda #0
-@xs:    sta T2
-        sec                     ; ty = (GY - CAM_TOPMARGIN) / 8
+@xs:    rts
+.endif
+
+; ---------------------------------------------------------------- vertical (user 2026-11-26)
+; The camera stays where it is until the glider, moving down, passes 3/5 of the way down the window:
+; then it heads (CAMTY) as far down as it goes while the glider stays CAM_MARGIN lines below the
+; window's top - the floor, unless the window is too short for that (the C64's).  Likewise moving up
+; past 3/5 of the way up: as far up as it goes with the glider CAM_MARGIN lines above the bottom.
+; Within 8 lines of either edge it goes that way whichever way the glider moves.
+CAM_VH  = (WIN_ROWS-1)*8        ; room lines in the window (below the strip)
+CAM_YMAX = 43-WIN_ROWS
+CAMVERT:                        ; (which way the glider goes: LIFT, liftAmount, + down)
+        lda CAMY                ; T1:T0 = the glider's centre in the window = GY + 10 - (CAMY * 8 + 8)
+        asl
+        asl
+        asl
+        sta T2
+        sec
         lda GY
-        sbc #CAM_TOPMARGIN
+        sbc T2
         sta T0
         lda GY+1
         sbc #0
-        bmi @y0
-        lsr
+        sta T1
+        clc
+        lda T0
+        adc #2
+        sta T0
+        bcc :+
+        inc T1
+:       lda T1                  ; down?
+        bmi @up                 ; (above the window)
+        bne CAMDOWN             ; (below it)
+        lda T0
+        cmp #CAM_VH-8
+        bcs CAMDOWN             ; at the bottom edge
+        cmp #CAM_VH*3/5
+        bcc @up
+        lda LIFT                ; past 3/5 going down
+        bmi @rts
+        bne CAMDOWN
+        rts
+@up:    lda T1
+        bmi @goup               ; above the window
+        lda T0
+        cmp #8
+        bcc @goup               ; at the top edge
+        cmp #CAM_VH*2/5
+        bcs @rts
+        lda LIFT                ; past 3/5 going up
+        bpl @rts
+@goup:  clc                     ; CAMTY = (GY + 20 + CAM_MARGIN - 8 - VH + 7) / 8, 0 .. YMAX
+        lda GY
+        adc #<(20+CAM_MARGIN-8+7-CAM_VH)
+        sta T0
+        lda GY+1
+        adc #>(20+CAM_MARGIN-8+7-CAM_VH)
+        bmi CAMZERO
+        bpl CAMDIV
+@rts:   rts
+; CAMTY = (GY - CAM_MARGIN - 8) / 8, 0 .. YMAX: as far down as the glider stays CAM_MARGIN below the top
+CAMDOWN:
+        sec
+        lda GY
+        sbc #CAM_MARGIN+8
+        sta T0
+        lda GY+1
+        sbc #0
+        bmi CAMZERO
+CAMDIV: lsr
         ror T0
         lsr
         ror T0
         lsr
         ror T0
         lda T0
-        cmp #43-WIN_ROWS
-        bcc @ys
-        lda #43-WIN_ROWS
-        bne @ys
-@y0:    lda #0
-@ys:    tax
-        lda T2
+        cmp #CAM_YMAX
+        bcc :+
+        lda #CAM_YMAX
+:       sta CAMTY
         rts
-.endif
+CAMZERO:
+        lda #0
+        sta CAMTY
+        rts
 
 ; after a room change: camera straight onto the glider
 CAMSNAP:
@@ -175,6 +220,9 @@ CAMSNAP:
 :       sta BIAS
         jsr CAMTARGET
         sta CAMX
-        stx CAMY
+        jsr CAMDOWN             ; vertically: looking down (the glider mostly falls), as far as it can
+                                ;   go with the glider CAM_MARGIN below the window's top
+        lda CAMTY
+        sta CAMY
         rts
 

@@ -45,7 +45,7 @@ C64_PRG    := build/glider-c64.prg
 all: bbc-disk c64 ## everything
 
 help: ## list the targets (this)
-	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | sed -e 's/:.*## /\t/' | expand -t 14
+	@grep -h -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | sed -e 's/:.*## /\t/' | expand -t 14
 
 data: $(DATA_DONE) ## shared disc data for HOUSE (default "The House") -> build/data/
 $(DATA_DONE): $(DATA_TOOLS)
@@ -104,8 +104,12 @@ build/c64/c64_data.inc: tools/c64_assets.py tools/make_data.py
 
 c64: $(C64_PRG) ## C64 program (prototype)
 # (no -t c64: strings stay ASCII for the strip font; disc names are plain capitals)
-$(C64_PRG): $(CORE) $(C64_SRC) $(DATA_DONE) build/c64/c64_data.inc
-	$(CA65) -g -I source/core -I source/platform/c64 -I build/data -I build/c64 \
+C64_SHARED := $(addprefix source/platform/bbc/,gfx.inc gfx.s scores.s gover.s title_loop.s title_bar.s title_spr.s)
+build/c64/ovl_data.inc: tools/c64_ovl_assets.py tools/title_assets.py tools/font.py tools/lzsa2.py $(DATA_DONE)
+	$(PYTHON) tools/c64_ovl_assets.py
+
+$(C64_PRG): $(CORE) $(C64_SRC) $(DATA_DONE) build/c64/c64_data.inc build/c64/ovl_data.inc $(C64_SHARED)
+	$(CA65) -g -I source/core -I source/platform/c64 -I build/data -I build/c64 -I source/platform/bbc \
 	    --bin-include-dir build/data --bin-include-dir build/c64 \
 	    -o build/c64/glider.o source/platform/c64/main.s
 	$(LD65) -C source/platform/c64/link.cfg -m build/c64/glider.map --dbgfile build/c64/glider.dbg -o $@ build/c64/glider.o
@@ -115,6 +119,9 @@ C64_D64 := build/glider-c64.d64
 c64-disk: $(C64_D81) ## C64 discs: .d81 (whole house) + .d64 (as many rooms as fit, for 1541 timing)
 $(C64_D81) $(C64_D64) &: $(C64_PRG) source/platform/c64/make_disc.py
 	$(PYTHON) source/platform/c64/make_disc.py $(C1541) $(C64_D81) $(C64_D64)
+
+c64-ovl-test: $(C64_PRG) ## headless check of the C64 overlay: title, help, scores, game over + SCORES saved, closing
+	$(PYTHON) source/platform/c64/ovl_test.py
 
 c64-test: $(C64_PRG) ## headless check of the C64 build: room builds + a flight, pixel-exact
 	$(PYTHON) source/platform/c64/sim_test.py $(ROOMS)
@@ -126,4 +133,4 @@ mockup: ## the earlier BBC scrolling/rendering mock-up (mockup/)
 clean: ## remove build products (not the shared data)
 	rm -f build/bbc/GLIDER build/bbc/glider.* $(BBC_DISC) $(C64_PRG) build/c64/glider.*
 
-.PHONY: all help data bbc bbc-disk bbc-test c64 c64-disk c64-test mockup clean
+.PHONY: all help data bbc bbc-disk bbc-test c64 c64-disk c64-test c64-ovl-test mockup clean

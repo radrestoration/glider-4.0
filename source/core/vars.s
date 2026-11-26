@@ -44,6 +44,7 @@ Y16:    .res 2
 CNT:    .res 2
 
 .bss
+CAMTY:  .res 1                  ; camera.s: the cell row the camera is heading for
 STRIPVER: .res 1                ; bumped whenever the strip text changes
 ; house / room
 MORTALS: .res 1

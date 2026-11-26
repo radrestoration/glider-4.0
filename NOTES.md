@@ -100,12 +100,28 @@ To find out which: ask the user whether it happens with 0 enemies and the autopi
 3. Enemies by room (animateKind/Number/Delay), scoring, lives, game over, high scores.
 4. Title/menus, house selection, sound (SN76489 effects from the .glide samples by ear).
 
-## Camera follow, both ports (user 2026-11-21 "more aggressive", done 2026-11-22)
-Vertically the glider is now held CAM_TOPMARGIN (72) lines below the top of the window
-wherever the camera can follow (core.inc, camera.s): BBC ty = (GY - 72) / 8; C64
-(proportional) saturates when the glider is 72 lines below the window top.  The floor vents
-come into view ~145 px above the floor on the BBC (was ~110: the glider was centred), on
-the C64 ~90.  C64 vertical 8 px steps still look jumpy (fine scroll proposed, not done).
+## Camera follow, both ports (user 2026-11-21 "more aggressive", done 2026-11-22; replaced 2026-11-26)
+2026-11-26 (user: "once you pass about the half way mark (maybe 3/5ths) going down, we should bounce to
+the bottom, and likewise going up, so we can see obstacles as they come"): core camera.s CAMVERT, both
+ports.  The camera stays put until the glider, moving down (LIFT > 0), passes 3/5 of the window; then it
+heads (CAMTY) as far down as it goes while the glider stays CAM_MARGIN (16) lines below the window's top -
+the floor on the BBC (the room is only 96 lines taller than its 248-line window), on the C64 (192 lines,
+152 to go) as far as that allows, and the next trigger takes it the rest of the way.  Moving up past 3/5
+of the way up: likewise towards the ceiling.  Within 8 lines of an edge it moves whatever the glider does.
+After a room change (CAMSNAP): looking down.  Pans one cell (8 lines) per update as before (a full
+"bounce" on the BBC = 12 updates, ~0.5 s).  The C64's proportional vertical camera is gone (horizontal
+stays proportional); the C64 now redraws only when a trigger moves the camera.
+C64 after the user's first look ("very jumpy vertically, doesn't seem to have this feature working"): the
+1-cell-per-update pan showed as 3-4 uneven jumps (each full redraw flips to wherever the camera was when it
+started) - now CAM_VJUMP (C64 platform.inc): the camera goes straight to its target, one redraw, the view
+arrives ~4 updates after the trigger.  And after a crash the new glider faded in off the screen for ~20
+updates (the fade's sprite work left one redraw slice per update): LOOP now runs 8 slices after each update
+while MODE = fading in (view back in 4 updates).  BBC: kept the pan (user: "good, what I had in mind").
+Test: tools/camera_model.py camera_test (fall, rise, fast fall / rise; CAMTY / CAMY every update against
+the model, glider kept in the window) in both sim_tests; `ONLY=camera` runs just that.
+BBC memory for it: two erase-list arrays (EL_YH, EL_IMG) moved from main RAM (BSS2) to the language
+workspace (.bss &0400-&07FF): main RAM 23 bytes free, workspace 33.
+Earlier (2026-11-22): the glider was held CAM_TOPMARGIN (72) lines below the window's top.
 
 ## Status strip (2026-11-20, user: "reduce to 8 or 10 pixels, custom font")
 - One 8-line cell row at the top of the window (STRIP_LINES = 8), redrawn when the
@@ -440,3 +456,77 @@ room file) can carry other rarely used code: burning / shredding, mirrors.
   glider's top; the glider's sprites are hidden.
 - Tests: sim_test burn_test (slots of both banks, positions, colours), shred_test (room 21, pixel-exact).
 - Free: main program ~485 bytes, under the I/O area ~40.
+
+## C64 mirror (2026-11-26)
+The glider's reflection in rooms 4, 17, 30 of The House (G-PlayActive.p DrawScene: glideRct[srcNum] CopyMask'ed 16 px
+left / 32 px up, SetClip(mirrorRgn); none while burning).  The glider is hardware sprites and all 8 are in use, so
+it is drawn in software into the bitmap (platform/c64/mirror.s):
+- Clipped to the mirror pixel by pixel, as on the Mac (the BBC clips to whole byte columns: could follow).
+- Picture: the glider image the sprites came from (SPRTMP, $C600; SPRKEY says which image is there, $FF after a
+  room build or the burn code wrote over it); re-unpacked when srcNum differs (a turn shows the turning picture,
+  the mirror keeps glideRct[srcNum]).  Pre-shifted on demand into a cache of all 8 pixel shifts for the current
+  srcNum, so a straight flight builds nothing.
+- Drawing: its own record per bitmap (column, lines); the new reflection is drawn over every byte of its 7 columns
+  ((clean AND keep) OR data), so only the part of the old one outside the new one is restored (nothing when the
+  glider has not moved).  Line ranges cut to the window once per pass.  Not through OB_ONE / the erase lists.
+- Memory (only in rooms with a mirror, none of which has enemies - c64_assets asserts both): the room file's
+  play-time window holds the cache at $9160-$9A1F (the room's data must end below: room 30's ends at $9151),
+  MIRCOLM (80 clip masks from the asset tool) at $9A20, the code at $9A70-$9FD7 (40 bytes free); scratch
+  variables in the RAM under the KERNAL after IOCODE3, $FF8D-$FFEF (8 bytes left before $FFF8).
+  Resident cost: OB_DRAW calls MIRWIN first when MIRROR (before the picture-table check: room 4 has none),
+  OB_INIT and the burn unpack set SPRKEY = $FF, SPRITES records it.  Under the I/O area: 25 bytes free.
+- Cost (sim, NTSC cycles per update): 8,700 still, 8,800-12,200 flying through it (was 24,000-37,000 with the
+  first version through OB_ONE); rooms 4 and 30 keep 2.0 frames per update with the reflection on show.
+- Tests: sim_test mirror_test (room 4: 11 positions incl. all four clipped sides, pixel shifts, a turn,
+  srcNum 1-3, glider gone; pixel-exact; counts the reflection pixels on show so it cannot pass empty);
+  `ONLY=mirror make c64-test` runs just that.  The check pauses the game (nothing moves, updates still draw) and
+  compares between updates with no flip / redraw pending - the C64 redraws objects in the shown bitmap, so a
+  snapshot half way through an update shows a half-drawn picture (on real hardware too: the known flicker).
+  The C64 model draws the reflection, so objects_test room 30 covers it as well.
+
+## C64 title, closing animation, game over + high scores (2026-11-26; user: "save to disk, at least get the code in")
+One overlay file OVL (source/platform/c64/ovl.s), loaded at $3200 (the clean room's area: free whenever no room
+is played) by HAL_TITLE (GAME, before every game) and HAL_GAMEOVER (core GAMEEND), linked with the game (so it
+calls KDO, LZSA2, RANDOMIZE, FONTD ...) and wrapped in `.scope OVL` so its names cannot clash.  Jump table:
++0 title (returns when "Start game" is chosen), +3 game over (closing if ROOM = 0, GameOver, SortHiScores,
+GetName, SCORES saved, DrawHiScores), then the title.
+- The BBC's code is shared, not copied: gfx.s, scores.s, gover.s and the title's menu loop / highlight bar /
+  flying sprites (now title_loop.s, title_bar.s, title_spr.s in platform/bbc) take their platform values from
+  gfx.inc (PLATFORM_C64: screen $A000, 200 lines, 32 pages, the hidden picture at $6200 = screen + VOFF pages,
+  no bank paging, 9-line high-score rows, 16-px DissBlocks in 12 rows, Mac ticks = FRAMES at 60 Hz) and a few
+  `.ifdef PLATFORM_C64` blocks (keys, name input, file loads, line clipping).  The BBC binaries GLIDER, GOVER,
+  TITLE, B5, BOOTI were checked byte-identical after the refactor (before the camera change).
+- Screen: bitmap A (bank 2, screen RAM $8800 = $01), sprites off, the raster IRQ on for FRAMES.  Packed files
+  load at their own address ending at $C800 (all < 2,240 bytes: below bitmap A's last line - make_disc asserts)
+  and unpack to $6200; raw TSPR / TCSPR to $5600; the overlay ends at $51AD.  The next room build puts back the
+  screens and sprite slots (HAL_LOADING / HAL_ROOMREADY), so the overlay may use all of $3200-$C7FF.
+- Assets: tools/c64_ovl_assets.py (320 x 200 versions of title_assets.py's screens: menu crop at y 121 with a
+  black band for the key hints, help in four pages, the farm picture at y 70 with the caption at 142; LETTERS,
+  ROWLO / ROWHI, title_data.inc / close_data.inc) -> build/c64/ovl/, previews build/c64/preview_*.png.
+- Keys: menu CRSR DOWN (SHIFT: up) or joystick 2 up / down, RETURN / SPACE / fire; RUN/STOP = the BBC's ESCAPE;
+  the name through the KERNAL (SCNKEY once a frame + GETIN; PETSCII letters -> lower case, SHIFT -> capitals,
+  DEL rubs out).  playerName at $02A7 (KERNAL-free RAM), cleared by START.
+- SCORES: KERNAL LOAD (no file: an empty table); save = OPEN 15,"S0:SCORES" (scratch: the 1541's @-replace is
+  unreliable) then KERNAL SAVE.  Errors (write protect) are not reported.  NOT tried on a real drive / VICE.
+- Discs: OVL, TMENU, THELP1-4, TCLOSE, TSPR, TCSPR, SCORES on both; the .d64 still holds all 40 rooms (653 of 664
+  blocks).
+- Test: `make c64-ovl-test` (source/platform/c64/ovl_test.py): menu + flyers pixel-exact, keys / joystick, the four
+  help pages, RUN/STOP, the table (Python model of DrawHiScores), a game over with a typed name: SCORES scratched
+  and saved with the entry at the right rank, table with the row inverted, back to the title and a new game;
+  closing: 12 frames pixel-exact, files.  PASS.  sim_test.py boots through the title now (Machine.boot), and its
+  labels() names the overlay's symbols OVL::NAME.
+- Not done (both ports): sound; the GameOver letters screen is not pixel-checked (as on the BBC).
+
+## Title flyers flicker (2026-11-26; user: "on the title screen in both versions, the gliders are quite flickery")
+Cause: title_spr.s erased both flyers, then drew both, on the visible screen, ~63,000 cycles (BBC) / ~66,000 (C64:
+four frames) - the beam saw them erased or half drawn.  Now (shared title_spr.s / title_loop.s):
+- each flyer drawn in one pass, every byte written once as (clean AND keep) OR data; only the columns it has
+  left are put back first; row pointers stepped, not recomputed (multiply loops per row).  Close together
+  (|dx| < 72, rare) the old exact way.  ~8,000 cycles per flyer on the C64.
+- the glider after the first VSYNC of a loop pass, the plane after the second;
+- timed against the beam: C64 VSYNC = raster line 130 (just below the flyers; D012 read before D011's bit 8 -
+  the other order mis-read line 255 -> 256 as line 0); BBC VSYNC = OSBYTE 19 + 8.3 ms (Mode 4 vsync at line 272,
+  the flyers end at line 81).  Checked in the sims: no write to the flyers' rows while the beam is on them
+  (C64 300 halves; BBC all writes 15,600-36,000 cycles after the vsync).  The sim C64 now has a raster line
+  (Machine.raster(): D011 / D012 reads).
+Not done: in-game sprite flicker (user: matters less there).

@@ -39,10 +39,11 @@
 FLOORY  = 325                   ; kFloorVert
 FLOORLIM = 330                  ; kFloorLimit
 CEILY   = 24                    ; kCeilingVert
-; vertical camera (camera.s): once the glider is low enough the camera is as far down as it
-; goes and the glider stays CAM_TOPMARGIN lines below the top of the window - so the floor
-; vents come into view while it is still well above them (user 2026-11-21)
-CAM_TOPMARGIN = 72
+; vertical camera (camera.s, user 2026-11-26): it stays put until the glider, moving down, passes
+; 3/5 of the way down the window (or, moving up, 3/5 of the way up); then it goes as far down (up)
+; as it can - to the floor (ceiling), keeping the glider CAM_MARGIN lines inside the window - so
+; what is coming is in view
+CAM_MARGIN = 16
 STARTLIVES = 5                  ; mortals := 5 (G-IdleInput.p)
 
 ; glider modes (G-Globals.p)

@@ -120,9 +120,9 @@ EL_N:   .res 2
 .segment "BSS2"                 ; after the program (link.cfg)
 EL_BX:  .res 2*EL_MAX
 EL_YL:  .res 2*EL_MAX
+.bss                            ; (the other two in the language workspace: main RAM is full)
 EL_YH:  .res 2*EL_MAX
 EL_IMG: .res 2*EL_MAX
-.bss
 FILEBLK: .res 18
 NAMEBUF: .res 8                 ; ":d.Gknn" CR
 PLAYERNAME: .res 25             ; playerName for the high scores (length, 24 characters)

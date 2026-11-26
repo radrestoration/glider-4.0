@@ -49,6 +49,8 @@ RD_X:   .res 1
 RD_Y:   .res 1
 SVERDONE: .res 1
 IMGKEY: .res 3                  ; sprite data in the slots: image, fade, side
+FADESL: .res 1                  ; LOOP: extra redraw slices while a glider fades in
+SPRKEY: .res 1                  ; the glider image unpacked in SPRTMP, $FF: none (a room build / burning wrote there)
 NEWSPR: .res 1                  ; IRQ: copy the shadow sprite registers
 SPX:    .res 8
 SPY:    .res 8
@@ -72,6 +74,8 @@ STARTI:
         sei
         ldx #$FF
         txs
+        lda #0                  ; no player name yet (the high scores' default)
+        sta PLAYERNAME
         lda #$7F                ; no CIA interrupts: the raster IRQ is the only one
         sta CIA1ICR
         sta CIA2ICR
@@ -201,7 +205,8 @@ HISIZE = __DEC_LOAD__+__DEC_SIZE__-__FARCODE2_LOAD__
         jmp GAME
 
 .code
-GAME:   jsr NEWGAME
+GAME:   jsr HAL_TITLE               ; the title (overlay) until a game is started
+        jsr NEWGAME
         ; fall into the main loop
 
 ; ===================================================================== main loop
@@ -222,7 +227,16 @@ LOOP:
 @upd:   lda FRAMES
         sta LASTUPD
         jsr STEP
-        jmp @slice              ; (a heavy update must not starve the redraw: one slice after every update)
+        lda MODE                ; a new glider fading in: its view first (the fade's sprite work leaves
+        cmp #M_FADEIN           ;   room for one slice an update, and it would fade in off the screen)
+        bne @slice
+        lda #8
+        sta FADESL
+:       jsr SLICE
+        dec FADESL
+        bne :-
+        jmp LOOP
+        ; (a heavy update must not starve the redraw: one slice after every update)
 
 ; one update (callable from the simulator)
 STEP:
@@ -489,9 +503,30 @@ HAL_LOADGROUP:
         jmp KLOAD
 
 .code
-; HAL: game over, high scores - not on the C64 yet
+; HAL: game over, high scores, then the title: the overlay (ovl.s), loaded into the clean room's area
+; (the next room build puts everything back)
 HAL_GAMEOVER:
-        rts
+        ldx #3
+        bne OVLCALL
+HAL_TITLE:
+        ldx #0
+OVLCALL:
+        stx T6
+        lda #0                  ; (as the game's loads: raster IRQ off)
+        sta D01A
+        ldx #2
+:       lda OVLNAME,x
+        sta NAMEBUF,x
+        dex
+        bpl :-
+        lda #3
+        ldx #1                  ; at its own address
+        jsr KDO
+        lda T6
+        bne :+
+        jmp OVLBASE
+:       jmp OVLBASE+3
+OVLNAME: .byte "OVL"
 
 ; HAL: A = house file -> its header "H<k>" at HDR (core vars.s)
 HAL_LOADHOUSE:
@@ -882,6 +917,8 @@ SPRITES:
         cli
         ldx IMGKEY              ; glider: 256 bytes
         jsr UNSPR
+        lda IMGKEY              ; (mirror.s reflects SPRTMP)
+        sta SPRKEY
         sei
         ldy #0
 @g:     lda SPRTMP,y
@@ -1158,6 +1195,9 @@ HAL_PUTCH:
 .include "lzsa2.s"
 .include "objects.s"
 .include "burn.s"
+.include "mirror.s"
+PLAYERNAME = $02A7              ; playerName for the high scores (length, 24): KERNAL-free RAM, kept all session
+.include "ovl.s"
 
 .segment "RODATA"
 FONTD:  .incbin "FONT"          ; build/data/FONT (tools/font.py): rows, then widths

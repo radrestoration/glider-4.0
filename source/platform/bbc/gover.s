@@ -22,7 +22,9 @@
 
 .include "gfx.inc"
 .include "close_data.inc"
+.ifndef PLATFORM_C64
 .import __GOVERB_RUN__, __GOVERB_SIZE__
+.endif
 
 .segment "GOVERB"
 GO_SC:  .res 4                  ; suppScore + roomScore
@@ -77,6 +79,7 @@ SCOREVARS
 
 .segment "GOVER"
 GOVERRUN:
+.ifndef PLATFORM_C64
         lda #0
         sta SHOWN
         sei                     ; show the main screen, CPU on main RAM, scroll at 0
@@ -94,6 +97,7 @@ GOVERRUN:
         sta CRTC_D
         lda #4
         sta CLEANBANK
+.endif
         lda ROOM                ; 0: the house was completed / left by the front door
         bne :+
         jsr CLOSING
@@ -106,7 +110,11 @@ GOVERRUN:
         jsr SAVESC
         jsr DRAWHI
         jsr WAITKEY
-@out:   ; fall into EVOFF
+@out:
+.ifdef PLATFORM_C64
+        rts
+.else
+        ; fall into EVOFF
 
 ; the game is over and the title program loads over the game next (HAL_GAMEOVER): the vsync
 ; event handler (EVT) lives in the game's own code, so switch the event off and put the old
@@ -122,6 +130,7 @@ EVOFF:  lda #13                 ; OSBYTE 13: disable event 4 (vertical sync)
         sta EVNTV+1
         cli
         rts
+.endif
 
 ; ---------------------------------------------------------------- score, rank
 ; GO_SC = suppScore + roomScore, GO_LV = roomsPassed (0 if completed)
@@ -252,7 +261,7 @@ DONESTR_N = * - DONESTR
 LETSEQ: .byte 0, 1, 2, 3, 4, 5, 3, 6    ; G a m e O v e r
 
 GAMEOVER:
-        lda #$28                ; the virgin picture in bank 4: black, the score in white
+        lda #VOFF               ; the virgin picture (BBC: bank 4): black, the score in white
         sta TGTOFF
         lda #$FF
         jsr FILL
@@ -290,7 +299,7 @@ GAMEOVER:
         lda LETSEQ,x
         jsr BLITLET
         jsr ADD36
-        lda #5                  ; Delay(6)
+        TK 6                    ; Delay(6)
         jsr DELAY
         ldx GO_K
         inx
@@ -332,7 +341,7 @@ GAMEOVER:
         txa
         adc LX+1
         sta LX+1
-        lda #1                  ; Delay(1)
+        TK 1                    ; Delay(1)
         jsr DELAY
         ldx GO_K
         lda LETSEQ,x
@@ -350,11 +359,15 @@ GAMEOVER:
         sta GO_I
 :       jsr KEYCHK
         bcs :+
-        lda #1
+        TK 1
         jsr DELAY
         inc GO_I
         lda GO_I
+.ifdef PLATFORM_C64
+        cmp #200
+.else
         cmp #167
+.endif
         bne :-
 :       rts
 
@@ -393,7 +406,15 @@ BLITLET:
         adc #0
         beq :+
         rts
-:       ldy #4                  ; BD = the 5 bytes, BM = 34 pixels, then shift
+:
+.ifdef PLATFORM_C64
+        lda PY                  ; (below the screen: done)
+        cmp #SCRH
+        bcc :+
+        rts
+:
+.endif
+        ldy #4                  ; BD = the 5 bytes, BM = 34 pixels, then shift
 :       lda (SRC),y
         sta BD,y
         lda LETMASK,y
@@ -521,7 +542,7 @@ DISSBLOCKS:
         asl
         asl
         ora T0
-        cmp #16
+        cmp #BLKROWS
         bcs @next
         asl                     ; cell row v * 2
         tax
@@ -547,15 +568,15 @@ DISSBLOCKS:
         bne @l
         ldy #0                  ; then the whole picture
         sty SCR
-        lda #$58
+        lda #SCRHI
         sta SCR+1
-        ldx #40
+        ldx #SCRPAGES
 @all:   jsr CP256
         dex
         bne @all
         rts
 
-; 16 bytes at SCR and at SCR + 320: bank 4 (SCR + &2800) -> screen
+; 16 bytes at SCR and at SCR + 320: the hidden picture (SCR + VOFF pages) -> screen
 BLOCK16:
         jsr CP16
         clc
@@ -569,7 +590,7 @@ CP16:   lda SCR
         sta VP
         lda SCR+1
         clc
-        adc #$28
+        adc #VOFF
         sta VP+1
         ldy #15
 :       lda (VP),y
@@ -580,7 +601,7 @@ CP16:   lda SCR
 ; a page: bank 4 -> screen at SCR, SCR += 256 (Y = 0)
 CP256:  lda SCR+1
         clc
-        adc #$28
+        adc #VOFF
         sta VP+1
         lda SCR
         sta VP
@@ -645,11 +666,19 @@ GETNAME:
         bpl :-
 @have:  lda #1                  ; selected: the first key typed replaces it
         sta FIRST
+.ifdef PLATFORM_C64
+        jsr KFLUSH              ; flush the keyboard buffer
+.else
         lda #15                 ; flush the keyboard buffer
         ldx #0
         jsr OSBYTE
+.endif
 @show:  jsr NAMEFLD
+.ifdef PLATFORM_C64
+@key:   jsr KGETCH              ; (ASCII; RETURN 13, DELETE 127)
+.else
 @key:   jsr OSRDCH
+.endif
         cmp #13
         beq @ok
         cmp #127
@@ -718,12 +747,18 @@ DELAY:  clc
         rts
 
 ; RETURN or SPACE pressed, having been let go of first (hasLetUpOnButton): C=1
-KEYCHK: lda #$49
+KEYCHK:
+.ifdef PLATFORM_C64
+        jsr KRETSPC             ; Z=1: RETURN, SPACE or fire down
+        beq @down
+.else
+        lda #$49
         jsr INKEY
         beq @down
         lda #$62
         jsr INKEY
         beq @down
+.endif
         lda #1
         sta LETUP
         clc
@@ -747,10 +782,16 @@ WAITKEY:
 ; frame in 20, a lightning bolt; RETURN / SPACE ends it.  Sounds not yet.
 ; The picture (TCLOSE) is unpacked into bank 7 and is what everything is erased from; the
 ; sprites (TCSPR: mask and data rows, not shifted) are loaded to CSBUF and shifted as they go.
+.ifndef PLATFORM_C64
 CSBUF   = $4C00
 .assert __GOVERB_RUN__+__GOVERB_SIZE__ <= CSBUF, error, "the overlay's variables run into CSBUF"
+.endif
 
 CLOSING:
+.ifdef PLATFORM_C64
+        jsr LOADCLOSE           ; (ovl.s) TCLOSE -> the clean picture, TCSPR -> CSBUF, the screen ready
+        jsr DISSBLOCKS
+.else
         lda #<CLNAME
         sta FILEBLK
         lda #>CLNAME
@@ -769,6 +810,7 @@ CLOSING:
         ldy #>CSBUF
         lda #0
         jsr OSLOAD
+.endif
         lda #CL_TW_X
         sta TWX
         lda #<CL_GL_X
@@ -821,7 +863,11 @@ CLDRAWN:                        ; (the test looks at the screen here)
 :       lda TICKS               ; a frame lasts 3 vsyncs (the Mac: 4 of its 60 ticks) from its start,
         sec                     ;   or as long as the drawing took
         sbc CLT0
+.ifdef PLATFORM_C64
+        cmp #4
+.else
         cmp #3
+.endif
         bcc :-
         jsr KEYCHK
         bcs @done
@@ -852,8 +898,10 @@ CLDRAWN:                        ; (the test looks at the screen here)
 @done:  lda #4
         sta CLEANBANK
         rts
+.ifndef PLATFORM_C64
 CLNAME: .byte ":0.TCLOSE",13
 CSNAME: .byte ":0.TCSPR",13
+.endif
 
 ; the twister's rectangle: its byte columns (+1 for the shift), rows
 ERASETW:
@@ -1000,7 +1048,15 @@ BLIT:   lda BLM
         adc #0
         beq :+
         jmp @next               ; above or below the screen
-:       jsr ROWBASE             ; SCR = row T0, byte column BLC
+:
+.ifdef PLATFORM_C64
+        lda T0
+        cmp #SCRH
+        bcc :+
+        jmp @next
+:
+.endif
+        jsr ROWBASE             ; SCR = row T0, byte column BLC
         lda BLC
         sta BLCC
         lda #0
@@ -1145,6 +1201,11 @@ RESTRECT:
         lda RY+1
         adc #0
         bne @next
+.ifdef PLATFORM_C64
+        lda T0
+        cmp #SCRH
+        bcs @next
+.endif
         lda RC
         sta BLC
         sta BLCC
@@ -1158,7 +1219,7 @@ RESTRECT:
         sta VP
         lda SCR+1
         clc
-        adc #$28                ; the clean copy is the screen + &2800
+        adc #VOFF               ; the clean copy is the screen + VOFF pages
         sta VP+1
         ldy #0
         lda (VP),y

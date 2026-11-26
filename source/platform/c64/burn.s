@@ -64,6 +64,8 @@ BURNSPRITES:
         lda BURNSPR+1,x
         adc #>BURNSPR
         sta SRC+1
+        lda #$FF                ; (SPRTMP no longer holds a glider image)
+        sta SPRKEY
         lda #<BURNBUF
         sta DP
         lda #>BURNBUF

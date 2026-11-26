@@ -1,6 +1,46 @@
 ; ===================================================================== high scores
 ; (shared: see gfx.inc)  SCORES = 20 entries of 56 bytes: score (4), rooms passed (2),
 ; name (length + 24), room name (length + 24).
+.ifdef PLATFORM_C64
+.macro ROWY                     ; A = 16 + GO_I * 9
+        lda GO_I
+        asl
+        asl
+        asl
+        adc GO_I
+        adc #16
+.endmacro
+.macro INVY                     ; Y = the first line, X = lines to invert for row GO_RANK
+        lda GO_RANK
+        asl
+        asl
+        asl
+        adc GO_RANK
+        adc #15
+        tay
+        ldx #HIROWH
+.endmacro
+.else
+.macro ROWY                     ; A = 16 + GO_I * 12
+        lda GO_I
+        asl
+        adc GO_I
+        asl
+        asl
+        adc #16
+.endmacro
+.macro INVY
+        lda GO_RANK
+        asl
+        adc GO_RANK
+        asl
+        asl
+        adc #14
+        tay
+        ldx #12
+.endmacro
+.endif
+
 ; X = entry -> PTR = SCBUF + X * 56
 SCENT:  lda #<SCBUF
         sta PTR
@@ -19,8 +59,13 @@ SCENT:  lda #<SCBUF
 @rts:   rts
 
 ; ---------------------------------------------------------------- SCORES file
-LOADSC: lda #$FF
+LOADSC:
+.ifdef PLATFORM_C64
+        jsr SCLOADP             ; (ovl.s: KERNAL LOAD) C=1: no file
+.else
+        lda #$FF
         jsr SCBLK
+.endif
         bcc :+
         ldx #0                  ; no file: an empty table
         txa
@@ -33,6 +78,9 @@ LOADSC: lda #$FF
         bne @z
 :       rts
 
+.ifdef PLATFORM_C64
+SAVESC = SCSAVEP                ; (ovl.s: KERNAL SAVE)
+.else
 SAVESC: lda #0
         ; fall into SCBLK
 ; A = OSFILE action for ":0.SCORES" at SCBUF (load, or save SCBUF .. +SCLEN).  A disc
@@ -98,6 +146,7 @@ BLKADR: sta GOBLK,x
         sta GOBLK+2,x
         sta GOBLK+3,x
         rts
+.endif
 
 ; ---------------------------------------------------------------- DrawHiScores
 HDCOLS: .byte 2, 22, 120, 168, 212      ; Rank, Name, Room #, Score, Room Name
@@ -129,12 +178,7 @@ DRAWHI: lda #0
         jsr HLINE
         lda #0
         sta GO_I
-@row:   lda GO_I                ; y = 16 + i * 12
-        asl
-        adc GO_I
-        asl
-        asl
-        adc #16
+@row:   ROWY                    ; y = 16 + i * HIROWH
         sta GO_K
         ldx GO_I                ; rank, right-aligned at 16
         inx
@@ -218,14 +262,7 @@ DRAWHI: lda #0
         cmp #20
         bcc :+
         rts
-:       lda GO_RANK
-        asl
-        adc GO_RANK
-        asl
-        asl
-        adc #14
-        tay
-        ldx #12
+:       INVY                    ; its row, inverted
 :       jsr INVLINE
         iny
         dex

@@ -95,7 +95,7 @@ def menu_screen(art):
     img = art[200][Y0:Y0 + H, X0:X0 + W].astype(np.uint8).copy()
     # the floor strip at the bottom is black: white text there
     centred(img, "GLIDER", 8, 4, ink=1, outline=2)
-    centred(img, "for the BBC Master", 46, 1, ink=1, outline=1)
+    centred(img, "BBC Master port by Rad Restoration (contact@radrestoration.com)", 46, 1, ink=1, outline=1)
     items = [text_mask(t, SCALE_MENU) for t in MENU]
     pitch = 24
     tw = max(m.shape[1] for m in items)

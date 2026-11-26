@@ -47,6 +47,10 @@ ROOMSPERFILE = 1                ; one file per room: its play-time data (items, 
                                 ; the screens, sprite slots and bitmap A leave alone, so it stays after the build
 ANIM_IO = 1                     ; the enemies' code (core anim.s) comes with the room file of a room with enemies
 ANWIN   = $9800                 ; ... at this address of the play-time window (file offset $1000, 2 KB)
+MIRCACHE = $9160                ; a room with a mirror (none has enemies too; its data must end below here):
+                                ;   the reflection pre-shifted to 8 shifts (8 x 280 bytes, filled at run time)
+MIRCOLM = $9A20                 ;   (written by tools/c64_assets.py) 80 clip masks: byte column -8 .. 71
+MIRWIN  = $9A70                 ;   mirror.s (build/c64/MIRWIN.bin), to $9FFF
 
 ; no banks: far / near calls are plain calls (BBC: platform/bbc/platform.inc)
 .macro FARCALL target
@@ -57,7 +61,8 @@ ANWIN   = $9800                 ; ... at this address of the play-time window (f
 .endmacro
 .macro FARRESTORE               ; (see platform/bbc/platform.inc)
 .endmacro
-CAM_PROPORTIONAL = 1            ; core camera: view position proportional to the glider
+CAM_PROPORTIONAL = 1            ; core camera: horizontal view position proportional to the glider
+CAM_VJUMP = 1                   ; ... vertically straight to its target (camera.s CAMVERT), no pan
 IRQLINE = 252                   ; raster IRQ in the lower border (NTSC: 263 lines)
 
 ; KERNAL

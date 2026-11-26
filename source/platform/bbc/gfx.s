@@ -1,5 +1,5 @@
 ; ===================================================================== text / pixel drawing
-; (shared: see gfx.inc)  Target: the screen (&5800) or bank 4 (&8000, TGTOFF = $28).
+; (shared: see gfx.inc)  Target: the screen (SCRHI) or the hidden picture (TGTOFF = VOFF).
 ; X = cell row -> all white
 WHITEROW:
         lda ROWLO,x
@@ -73,13 +73,13 @@ LN:     sta GB
 ; A = byte: the whole target (screen / bank 4)
 FILL:   pha
         jsr SETTGT
-        lda #$58
+        lda #SCRHI
         clc
         adc TGTOFF
         sta VP+1
         lda #0
         sta VP
-        ldx #40
+        ldx #SCRPAGES
         pla
         ldy #0
 :       sta (VP),y
@@ -92,8 +92,7 @@ FILL:   pha
 
 SETTGT: lda TGTOFF
         beq :+
-        lda #4
-        jsr HAL_PAGE
+        TGTPAGE
 :       rts
 
 XMAXALL:
@@ -119,6 +118,7 @@ PLOT:   lda PX+1
         cmp #64
         bcs @out
 @ok:    lda PY
+        YCHK @out
         lsr
         lsr
         lsr
@@ -162,8 +162,7 @@ OPUTCH: sec
         rts
 @go:    sta GC
         tax
-        lda #CACHEBANK          ; the font is in bank 5
-        jsr HAL_PAGE
+        FONTPAGE                ; (the BBC's font is in bank 5)
         lda FONTW,x
         sta GW
         lda #0
@@ -310,7 +309,7 @@ OPNSTR: lda #<NSTR
 ; NUM (24 bits) -> NSTR in decimal
 NUMSTR: ldx #0
 @d:     stx NI
-        jsr DIV10
+        jsr NDIV10
         ldx NI
         ora #'0'
         sta NTMP,x
@@ -328,7 +327,7 @@ NUMSTR: ldx #0
         cpx #0
         bne :-
         rts
-DIV10:  ldx #24
+NDIV10: ldx #24
         lda #0
 :       asl NUM
         rol NUM+1
@@ -343,8 +342,7 @@ DIV10:  ldx #24
         rts
 
 ; NSTR's width in pixels (SCALE 1) -> A
-STRW:   lda #CACHEBANK
-        jsr HAL_PAGE
+STRW:   FONTPAGE
         lda #0
         sta T2
         ldy NSTR

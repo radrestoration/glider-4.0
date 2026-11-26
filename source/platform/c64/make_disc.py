@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """C64 prototype discs (VICE's c1541):
-  glider-c64.d81  the program + every BG / G / H file of the house chain, SCORES
+  glider-c64.d81  the program + every BG / G / H file of the house chain, SCORES, the overlay (OVL) and
+                  its screens / sprites (title, help, closing)
                   (1581, SD2IEC, ...)
   glider-c64.d64  1541: the program + the first house file's header and its group
                   files from room 1 on, with the backgrounds they use, as many as fit
@@ -24,6 +25,9 @@ import c64_assets  # noqa: E402
 D = os.path.join(ROOT, "build", "data")
 CD = os.path.join(ROOT, "build", "c64", "data")           # the room files (tools/c64_assets.py)
 PRG = os.path.join(ROOT, "build", "glider-c64.prg")
+OVLD = os.path.join(ROOT, "build", "c64", "ovl")         # title / closing screens (tools/c64_ovl_assets.py)
+OVL_PACKED = ["TMENU", "THELP1", "THELP2", "THELP3", "THELP4", "TCLOSE"]
+OVL_RAW = ["TSPR", "TCSPR"]
 D64_BLOCKS = 664
 
 
@@ -62,15 +66,30 @@ def main():
             open(p, "wb").write(bytes([addr & 0xFF, addr >> 8]) + data)
             return p, len(data) + 2
 
+        def ovl(name):
+            """the overlay (OVL at $3200), its packed screens (ending at $C800: loaded at their own address,
+            below bitmap A's last line), its raw sprite files (loaded to CSBUF)"""
+            if name == "OVL":
+                data, addr = open(os.path.join(ROOT, "build", "c64", "OVL"), "rb").read(), 0x3200
+            else:
+                data = open(os.path.join(OVLD, name), "rb").read()
+                addr = 0xC800 - len(data) if name in OVL_PACKED else 0x5600
+                assert name not in OVL_PACKED or addr >= 0xBF40, f"{name}: {len(data)} bytes reach bitmap A"
+            p = os.path.join(tmp, name)
+            open(p, "wb").write(bytes([addr & 0xFF, addr >> 8]) + data)
+            return p, len(data) + 2
+        ovlf = [(n.lower(), ovl(n)) for n in ["OVL"] + OVL_PACKED + OVL_RAW]
+
         groups = sorted(f for f in os.listdir(CD)) + sorted(f for f in os.listdir(D) if f[0] == "H" and f[1:].isdigit())
         bgs = sorted(f for f in os.listdir(D) if f.startswith("BG"))
-        allf = [(n.lower(), prg(n)[0]) for n in bgs + groups + ["SCORES"]]
+        allf = [(n, p) for n, (p, _) in ovlf] + [(n.lower(), prg(n)[0]) for n in bgs + groups + ["SCORES"]]
         write(c1541, d81, "d81", [("glider", PRG)] + allf, tmp)
 
         rbg = rooms_bg()
         h0 = prg("H0")
-        used = blocks(os.path.getsize(PRG)) + blocks(h0[1])
-        files, have_bg = [("glider", PRG), ("h0", h0[0])], set()
+        sc = prg("SCORES")
+        used = blocks(os.path.getsize(PRG)) + blocks(h0[1]) + blocks(sc[1]) + sum(blocks(sz) for _, (_, sz) in ovlf)
+        files, have_bg = [("glider", PRG), ("h0", h0[0]), ("scores", sc[0])] + [(n, p) for n, (p, _) in ovlf], set()
         last = 0
         for room in range(len(rbg)):
             need = []

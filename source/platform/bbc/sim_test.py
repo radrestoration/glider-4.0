@@ -559,8 +559,12 @@ def main():
     sim.run_until(L["LOOP"])
     print("start-up ok; room", sim.b("ROOM"), "loaded", sim.loads)
 
+    import camera_model
+    cam_bad = camera_model.camera_test(sim, 32)
+    if os.environ.get("ONLY") == "camera":
+        sys.exit(cam_bad)
     # 1. room build
-    bad = 0
+    bad = cam_bad
     for n in rooms:
         sim.c.m[L["ROOM"]] = n
         cyc = sim.call(L["BUILDROOM"])

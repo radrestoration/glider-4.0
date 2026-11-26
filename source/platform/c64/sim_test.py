@@ -42,12 +42,19 @@ FRAME_OFF, FRAME_ON = 17095, 17095 - 1000 - 300
 
 
 def labels():
-    d = {}
-    for l in open(os.path.join(B, "c64", "glider.dbg")):
+    """the game's labels; those of a scope (the overlay, ovl.s) as "OVL::NAME" """
+    d, scopes = {}, {}
+    lines = open(os.path.join(B, "c64", "glider.dbg")).read().splitlines()
+    for l in lines:
+        if l.startswith("scope\t"):
+            f = dict(kv.split("=", 1) for kv in l.split("\t", 1)[1].strip().split(","))
+            scopes[f["id"]] = f["name"].strip('"')
+    for l in lines:
         if l.startswith("sym\t") and "type=lab" in l:
             f = dict(kv.split("=", 1) for kv in l.split("\t", 1)[1].strip().split(","))
             if "val" in f:
-                d[f["name"].strip('"')] = int(f["val"], 16)
+                sc = scopes.get(f.get("scope", "0"), "")
+                d[(sc + "::" if sc else "") + f["name"].strip('"')] = int(f["val"], 16)
     return d
 
 
@@ -79,6 +86,9 @@ class C64(CPU):
                     if rows & (1 << row):
                         v &= ~(1 << col)
                 return v & 0xFF
+            if a in (0xD011, 0xD012) and getattr(self, "machine", None):     # the raster line
+                line = self.machine.raster()
+                return (self.io[0x011] & 0x7F) | ((line >> 1) & 0x80) if a == 0xD011 else line & 0xFF
             if a == 0xDC00:
                 return self.io[r] & ~self.joy & 0xFF
             if a in (0xDD06, 0xDD07):
@@ -140,8 +150,32 @@ class Machine:
         t[0xFFBA] = self.setlfs
         t[0xFFD5] = self.load
         t[0xFFD2] = lambda c: None
+        t[0xFFD8] = self.save                       # the overlay's high scores
+        t[0xFFC0] = self.open                       # (OPEN 15: "S0:SCORES" scratches)
+        t[0xFFC3] = lambda c: setattr(c, "c", 0)    # CLOSE
+        t[0xFF9F] = lambda c: None                  # SCNKEY
+        t[0xFFE4] = self.getin
+        self.typed = []                             # PETSCII codes GETIN hands out
+        self.disc = {}                              # files written (SCORES)
+        self.scores_file = True                     # False: no SCORES on the disc
         self.loads = []
         self.next_frame = FRAME_OFF
+        c.machine = self
+
+    def raster(self):
+        """the line the beam is on: the raster IRQ (IRQLINE 252) fires at next_frame"""
+        flen = FRAME_ON if self.c.io[0x011] & 0x10 else FRAME_OFF
+        t = self.c.cycles - (self.next_frame - flen)
+        return (252 + t * 263 // flen) % 263
+
+    def boot(self):
+        """START, the title (RETURN: "Start game"), up to the first update"""
+        L = self.L
+        self.c.pc = L["START"]
+        self.run_until(L["OVL::LOOP"])
+        self.c.keys = {(0, 1)}
+        self.run_until(L["STEP"])
+        self.c.keys = set()
 
     def setlfs(self, c):
         self.sec = c.y                              # secondary address: 1 = the file's own address
@@ -150,7 +184,47 @@ class Machine:
         p = c.x | (c.y << 8)
         self.name = bytes(c.m[p:p + c.a]).decode()
 
+    def save(self, c):
+        p = c.m[c.a] | (c.m[c.a + 1] << 8)
+        end = c.x | (c.y << 8)
+        self.disc[self.name] = bytes(c.m[p:end])
+        c.c = 0
+
+    def open(self, c):
+        if self.name.startswith("S0:"):
+            self.disc.pop(self.name[3:], None)
+        c.c = 0
+
+    def getin(self, c):
+        c.a = self.typed.pop(0) if self.typed else 0
+        c.z = int(c.a == 0)
+        c.c = 0
+
     def load(self, c):
+        ovl = os.path.join(B, "c64", "ovl")
+        if self.name == "OVL" or os.path.exists(os.path.join(ovl, self.name)) or self.name == "SCORES":
+            addr = c.x | (c.y << 8)
+            if self.name == "OVL":
+                d, addr = open(os.path.join(B, "c64", "OVL"), "rb").read(), 0x3200
+                assert self.sec == 1
+            elif self.name == "SCORES":
+                assert self.sec == 0
+                if self.name in self.disc:
+                    d = self.disc[self.name]
+                elif self.scores_file:
+                    d = open(os.path.join(B, "data", "SCORES"), "rb").read()
+                else:
+                    c.c, c.a = 1, 4                     # file not found
+                    return
+            else:
+                d = open(os.path.join(ovl, self.name), "rb").read()
+                if self.sec == 1:                       # packed: its end at $C800
+                    addr = 0xC800 - len(d)
+            c.m[addr:addr + len(d)] = d
+            end = addr + len(d)
+            c.x, c.y, c.c = end & 0xFF, end >> 8, 0
+            self.loads.append(self.name)
+            return
         d = open(os.path.join(B, "c64", "data" if self.name[0] == "G" else "../data", self.name), "rb").read() \
             if self.name[0] == "G" else open(os.path.join(B, "data", self.name), "rb").read()
         addr = c.x | (c.y << 8)
@@ -245,6 +319,7 @@ def model(sim, art, h, room, vx, vy, objects=True):
     if objects:                                     # the cycle objects, as the core has them now
         import objects_model
         room = room.copy()
+        mirror_model(room, sim, sheet, masks)       # (DrawScene: the reflection first)
         objects_model.draw(room, sim, art)
     v = room[vy * 8:vy * 8 + 200, vx * 8:vx * 8 + 320].copy()
     v[0:8] = bbc.strip_model(sim, h, room_field=False)
@@ -288,6 +363,102 @@ def model(sim, art, h, room, vx, vy, objects=True):
 
 
 FADEPAT = None
+
+
+def mirror_model(room, sim, sheet, masks):
+    """G-PlayActive.p DrawScene: glideRct[srcNum] CopyMask'ed 16 px left / 32 px up of the glider, clipped to the
+    mirror (MIRL .. MIRR - 1, MIRT .. MIRB - 1) pixel by pixel; nothing while burning (srcNum 24-27)"""
+    src = sim.b("SRCNUM")
+    if not sim.b("MIRROR") or src >= 10:
+        return
+    ml, mt, mr, mb = (sim.w(n) for n in ("MIRL", "MIRT", "MIRR", "MIRB"))
+    gx, gy = sim.w("GX") - 16, sim.w("GY") - 32
+    l, t, r, b = md.GLIDE[src]
+    for yy in range(b - t):
+        for xx in range(r - l):
+            x, y = gx + xx, gy + yy
+            if masks[t + yy, l + xx] and ml <= x < mr and mt <= y < mb:
+                room[y, x] = sheet[t + yy, l + xx]
+
+
+def mirror_test(sim, art, h):
+    """room 4's mirror: the reflection (a software object built from SPRTMP each update) at several positions and
+    pixel shifts, clipped at the mirror's sides / top / bottom, during a turn (the reflection stays glideRct[srcNum],
+    the glider shows the turning picture), and put back when the glider leaves it"""
+    L, m = sim.L, sim.c.m
+    errs = []
+    m[L["ROOM"]] = 1
+    sim.call(L["NEWGAME"])
+    m[L["ROOM"]] = 4
+    sim.call(L["BUILDROOM"])
+    sim.c.keys = set()
+    if not sim.b("MIRROR"):
+        errs.append("room 4 has no mirror flag")
+
+    def put(gx, gy, mode=0, src=0, phase=0, isright=1):
+        for name, v in (("GX", gx), ("GY", gy)):
+            m[L[name]], m[L[name] + 1] = v & 255, (v >> 8) & 255
+        m[L["MODE"]], m[L["SRCNUM"]], m[L["PHASE"]], m[L["ISRIGHT"]] = mode, src, phase, isright
+
+    def check(what):
+        m[L["PAUSED"]] = 1                                   # updates go on drawing, nothing moves
+        for _ in range(3):
+            sim.run_until(L["STEP"])
+        for _ in range(40):                                  # until no flip / redraw / sprite copy is pending
+            f0 = sim.b("FRAMES")
+            while (sim.b("FRAMES") - f0) & 255 < 3:           # the IRQ copies the sprite registers
+                sim.tick()
+            sim.run_until(L["STEP"])                         # (between updates: not half way through a redraw)
+            if not (sim.b("PENDFLIP") or sim.b("RD_ACT") or sim.b("NEWSPR") or sim.b("DISPOFF")):
+                break
+        m[L["PAUSED"]] = 0
+        sh = sim.b("SHOWN")
+        vx, vy = sim.b("VIEWX", sh), sim.b("VIEWY", sh)
+        got = sim.displayed()
+        want = model(sim, art, h, sim.room_copy(), vx, vy)
+        d = got != want
+        d[0:8] = False                                       # (the strip says "Paused")
+        r0 = sim.room_copy()
+        r1 = r0.copy()
+        mirror_model(r1, sim, art[128], art[129])
+        n = (r0 != r1)[vy * 8 + 8:vy * 8 + 200, vx * 8:vx * 8 + 320].sum()
+        shown_px.append(n)
+        if d.any():
+            ys, xs = np.nonzero(d)
+            errs.append(f"{what}: {d.sum()} px differ, first at ({xs[0]},{ys[0]}), view {vx},{vy}"
+                        f" [pend {sim.b('PENDFLIP')} rd {sim.b('RD_ACT')} shown {sh}"
+                        f" vic {0 if sim.c.io[0xD00] & 3 == 1 else 1} G {sim.w('GX')},{sim.w('GY')}]")
+            from PIL import Image
+            Image.fromarray(np.hstack([got, want, d.astype(np.uint8)]) * 255).save(
+                os.path.join(B, "c64", f"mirror_fail_{len(errs)}.png"))
+
+    shown_px = []                                            # reflection pixels in view, per check
+    ml, mt, mr, mb = (sim.w(n) for n in ("MIRL", "MIRT", "MIRR", "MIRB"))
+    spots =[(100, 150), (101, 150), (103, 151), (106, 149), (60, 230), (20, 110), (150, 150), (170, 98),
+             (mr - 20, mt + 40), (ml + 3, mb + 25), (90, mt + 10)]
+    for gx, gy in spots:                                     # (the camera settles first, then the check)
+        ty = max(0, min(18, (gy - 32 - 24) // 8))            # the window's top 16 lines above the reflection
+        for _ in range(25):
+            put(gx, gy)
+            m[L["CAMTY"]] = m[L["CAMY"]] = ty                # (the camera only moves on a trigger: none here)
+            sim.run_until(L["STEP"])
+        put(gx, gy)
+        check(f"glider ({gx}, {gy})")
+    for k in range(4):                                       # turning right to left: srcNum 0 is reflected
+        put(105 + k, 150, mode=3, src=0, phase=3 * k)
+        check(f"turn phase {3 * k}")
+    for src in (1, 2, 3):
+        put(110, 160, src=src, isright=1 if src < 2 else 0)
+        check(f"srcNum {src}")
+    put(400, 150)                                            # gone from the mirror: the clean room is back
+    check("glider away")
+    m[L["MODE"]] = 0
+    m[L["SRCNUM"]] = 0
+    if sum(1 for n in shown_px if n >= 20) < 12:
+        errs.append(f"too few checks with the reflection in view: {shown_px}")
+    print(f"  reflection pixels in view per check: {shown_px}")
+    print("mirror:", "PASS" if not errs else "FAIL: " + "; ".join(errs))
+    return 1 if errs else 0
 
 
 def pickup_test(sim, h, art, n=1, amount=500):
@@ -705,12 +876,17 @@ def main():
     h = housemod.parse(os.path.join(ROOT, "Houses", "The House"))
     sim = Machine()
     L = sim.L
-    sim.c.pc = L["START"]
-    sim.run_until(L["STEP"])
+    sim.boot()
     print("start-up ok; room", sim.b("ROOM"), "loaded", sim.loads)
+    import camera_model
+    cam_bad = camera_model.camera_test(sim, 25, jump=True)
+    if os.environ.get("ONLY") == "camera":
+        sys.exit(cam_bad)
+    if os.environ.get("ONLY") == "mirror":                   # just the one test (ONLY=mirror make c64-test)
+        sys.exit(mirror_test(sim, art, h))
 
     # 1. room build
-    bad = 0
+    bad = cam_bad
     for n in rooms:
         sim.c.m[L["ROOM"]] = n
         cyc = sim.call(L["BUILDROOM"])
@@ -731,6 +907,7 @@ def main():
     bad += enemy_test(sim)
     bad += burn_test(sim)
     bad += shred_test(sim, art, h)
+    bad += mirror_test(sim, art, h)
     if os.environ.get("OBJECTS", "1") != "0":
         if os.environ.get("ENEMIES") != "only":
             bad += objects_test(sim, art, h)
