@@ -6,7 +6,7 @@ before publishing. Keep unreleased work under `## Unreleased`.
 
 ## Unreleased
 
-## v0.1.0 - 2026-11-29
+## v1.0.0 - 2026-11-29
 
 First test release, for feedback: both versions are playable all the way through, but not finished.
 glider-bbc.zip holds the BBC Master disc (glider-bbc.dsd, double-sided) and run-bbc.sh for b-em;
