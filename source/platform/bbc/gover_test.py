@@ -6,7 +6,7 @@ and checks that
   - the new entry is written to SCORES (score, rooms passed, name, room name) at the right rank,
   - the vsync event is switched off and the old event vector restored (the title program
     loads over the game, which holds the handler),
-  - it ends in OSCLI "RUN :0.TITLE".
+  - it ends in OSCLI "RUN TITLE".
 The Master of sim_test.py is used with a 50 Hz tick driver (TICKS += 1 every 40,000 cycles:
 the real one is the vsync event) and scripted keys / OSRDCH.
 usage: gover_test.py"""
@@ -46,7 +46,10 @@ class GMaster(st.Master):
 
     def oscli(self, c):
         p = c.x | (c.y << 8)
-        self.cli.append(bytes(c.m[p:p + 40]).split(b"\r")[0].decode())
+        cmd = bytes(c.m[p:p + 40]).split(b"\r")[0].decode()
+        if cmd.startswith("SRLOAD"):                    # a background into bank 7 (the room build)
+            return super().oscli(c)
+        self.cli.append(cmd)
         raise Done
 
     def osfile(self, c):
@@ -132,7 +135,7 @@ def closing_test():
     except Done:
         pass
     print(f"closing + game over ran {sim.t / 50:.1f} s; loaded {sim.loads}")
-    ok = "TCLOSE" in sim.loads and "TCSPR" in sim.loads and sim.cli == ["RUN :0.TITLE"]
+    ok = "TCLOSE" in sim.loads and "TCSPR" in sim.loads and sim.cli == ["RUN TITLE"]
     print("  files and chain:", "ok" if ok else f"FAIL {sim.cli}")
     bad += not ok
     print(f"  frames run: {seen.pop('max', 0)}")
@@ -191,7 +194,7 @@ def main():
     except Done:
         pass
     print(f"game over ran {sim.t / 50:.1f} s; OS calls: {sim.cli}")
-    ok = sim.cli == ["RUN :0.TITLE"]
+    ok = sim.cli == ["RUN TITLE"]
     print("  chain to the title:", "ok" if ok else "FAIL")
     bad += not ok
     ev = [x for a, x in sim.osbytes if a == 13]
@@ -201,8 +204,27 @@ def main():
     ok = (m[0x220], m[0x221]) == before
     print("  event vector restored:", "ok" if ok else "FAIL")
     bad += not ok
-    ok = sim.saved is not None and sim.saved[0] == ":0.SCORES" and len(sim.saved[1]) == 1120
-    print("  SCORES saved (1120 bytes):", "ok" if ok else f"FAIL {sim.saved and (sim.saved[0], len(sim.saved[1]))}")
+    # the fault catcher (far7.s CHAIN7): BRKV -> gover.s CATCHS while the title runs; a BRK shows its error
+    brkv = m[0x202] | m[0x203] << 8
+    ok = brkv == L["CATCHS"]
+    print("  BRKV on the fault catcher:", "ok" if ok else f"FAIL ${brkv:04X}")
+    bad += not ok
+    out = []
+    c.traps[0xFFEE] = lambda c: out.append(c.a)
+    m[0x100:0x10C] = b"\x00\xD6Not found\x00"
+    m[0xFD], m[0xFE] = 0x01, 0x01
+    c.step = orig
+    c.pc = brkv
+    for _ in range(100000):
+        c.step()
+        if c.pc == L["CHALT"]:
+            break
+    text = bytes(b for b in out if b >= 32).decode()
+    ok = c.pc == L["CHALT"] and text == "Glider: error &D6 at &0100Not foundPlease note this down for the port."
+    print("  a BRK on the catcher:", "ok" if ok else f"FAIL {text!r} at ${c.pc:04X}")
+    bad += not ok
+    ok = sim.saved is not None and sim.saved[0] == ":0.SCORES" and len(sim.saved[1]) == 1128
+    print("  SCORES saved (1120 + 8 bytes of preferences):", "ok" if ok else f"FAIL {sim.saved and (sim.saved[0], len(sim.saved[1]))}")
     bad += not ok
     if sim.saved:
         tab = sim.saved[1]

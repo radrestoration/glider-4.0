@@ -2,6 +2,7 @@
 ; HAL_LOADING: show the shadow buffer while main RAM is the load buffer (main screen
 ; untouched, but the room is about to change anyway)
 HAL_LOADING:
+        FARCALL FADEOUT         ; (bbcmark.s) the old room fades to white
         lda SHOWN
         bne LOADOK
         lda #1
@@ -60,7 +61,13 @@ HAL_LOADGROUP:
 ; NAMEBUF = a packed file: load it (it ends at PACKEND) and unpack to X/Y.  Bank 7 stays
 ; paged.
 PACKLOAD:
-        stx DP
+        jsr PACKLD
+        lda #7
+        jsr HAL_PAGE
+        jmp LZSA2
+
+; ... the load only: SRC = the block, DP = X / Y
+PACKLD: stx DP
         sty DP+1
         ldx #0
         ldy #0
@@ -73,9 +80,7 @@ PACKLOAD:
         lda #>(PACKEND-2)
         sbc PACKEND-1
         sta SRC+1
-        lda #7
-        jsr HAL_PAGE
-        jmp LZSA2
+        rts
 
 ; A = prefix: NAMEBUF := ":<GDRV[HOUSE]>.<A><HOUSE>"
 HNAME:  pha
@@ -120,6 +125,7 @@ OSLOAD: stx FILEBLK+2
 ; HAL: the game is over (core GAMEEND): the game-over overlay (gover.s, file GOVER) into
 ; the load buffer, and run.  The room build after it loads everything again.
 HAL_GAMEOVER:
+        FARCALL QUIET           ; (far7.s) no sound while the disc is read
         lda #<GOVNAME
         sta FILEBLK
         lda #>GOVNAME
@@ -134,8 +140,8 @@ HAL_GAMEOVER:
         ldx #<CMD_TITLE         ; back to the title program: it loads over this one, nothing returns
         ldy #>CMD_TITLE
         jmp OSCLI
-GOVNAME: .byte ":0.GOVER",13
-CMD_TITLE: .byte "RUN :0.TITLE",13
+GOVNAME: .byte "GOVER",13       ; (drive 0: the default drive)
+CMD_TITLE: .byte "RUN TITLE",13
 
 ; HAL: A = house file -> its header Hk at HDR (core vars.s); the group cache is stale
 HAL_LOADHOUSE:
@@ -149,28 +155,61 @@ HAL_LOADHOUSE:
         lda #0
         jmp OSLOAD
 
-; A = background 0-9 -> loaded, unpacked into bank 7 (BGSRC), unless it is there already.
-; The packed file goes where the group file is: that one is gone.
+; A = background 0-9 -> its packed file *SRLOADed into bank 7 (BGPACK), unless it is there already.
 HAL_LOADBG:
         cmp CACHEDBG
         beq @rts
         sta CACHEDBG
-        pha
         tax
         lda BGDRV,x
         ora #'0'
-        tax
-        pla
+        sta BGCMD+8
+        txa
         ora #'0'
-        tay
-        lda #'B'
-        jsr FNAME
-        lda #$FF
-        sta CACHEDGRP
-        ldx #<BGSRC
-        ldy #>BGSRC
-        jsr PACKLOAD
+        sta BGCMD+11
+        ldx #<BGCMD
+        ldy #>BGCMD
+        jsr OSCLI
+        lda #$FF                ; the filing system paged its ROM
+        sta CURBANK
 @rts:   rts
+BGCMD:  .byte "SRLOAD :0.B0 "
+        .byte .sprintf("%04X", BGPACK), " 7", 13
+
+; A = 0 / 1: that half of the background in bank 7 -> unpacked to BGSRC; SRC / SRCY at its start
+HAL_BGDEC:
+        pha
+        lda #7
+        jsr HAL_PAGE
+        sec                     ; the split block + 1: BGSWITCH counts the blocks down to it
+        lda BGPACK
+        adc #0
+        sta BGBLKS
+        clc
+        lda #<(BGPACK+3)
+        sta SRC
+        lda #>(BGPACK+3)
+        sta SRC+1
+        pla
+        beq :+
+        lda BGPACK+1            ; the second half follows the first
+        adc SRC
+        sta SRC
+        lda BGPACK+2
+        adc SRC+1
+        sta SRC+1
+:       lda #<BGSRC
+        sta DP
+        lda #>BGSRC
+        sta DP+1
+        jsr LZSA2
+        lda #<BGSRC
+        sta SRC
+        lda #>BGSRC
+        sta SRC+1
+        lda #0
+        sta SRCY
+        rts
 
 ; the room's cycle pictures into the cache: the chunk list the cycle block points at
 ; (tools/bbc_assets.py: [bank, address, length, bytes]..., 0)

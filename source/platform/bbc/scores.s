@@ -97,8 +97,8 @@ SCBLK:  pha
         ldx #10
         jsr BLKSC
         ldx #14
-        lda #<(SCBUF+SCLEN)
-        ldy #>(SCBUF+SCLEN)
+        lda #<(SCBUF+SCLEN+8)
+        ldy #>(SCBUF+SCLEN+8)
         jsr BLKADR
         lda #0                  ; load: at the address given
         sta GOBLK+6

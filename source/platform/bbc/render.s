@@ -493,17 +493,26 @@ SETDESC:
 ; SBX, SY0, SIDX: put back the clean room under each drawn column of that image
 RESTORE:
         ldy SIDX
+        cpy #$F0
+        bcc @sd                 ; a real image
+        lda #7                  ; BURNIMG: BURNBUF holds this frame's picture by now: restore the
+        ldx #36                 ;   whole 7 x 36 box it can cover
         cpy #BURNIMG
-        bne @sd
-        lda #7                  ; BURNBUF holds this frame's picture by now: restore the
-        sta SW                  ;   whole 7 x 36 box it can cover
-        ldx #12
-:       lda #0
-        sta DESC,x
-        lda #36
-        sta DESC+1,x
-        dex
-        dex
+        beq :+
+        tya                     ; $F1 ..: a vent marker (bbcmark.s): SIDX - $F0 byte columns of 6 lines
+        and #$0F
+        ldx #6
+:       sta SW
+        stx T0
+        asl
+        tay
+        dey
+:       lda T0                  ; DESC: (first row 0, rows) per column
+        sta DESC,y
+        dey
+        lda #0
+        sta DESC,y
+        dey
         bpl :-
         bmi @go
 @sd:    jsr SETDESC
@@ -927,7 +936,7 @@ HAL_PUTCH:
         sec
         sbc #32
         bcc @out
-        cmp #100                ; 32-131 (font.py FIRST..LAST)
+        cmp #94                 ; 32-125 (font.py FIRST..LAST)
         bcc :+
 @out:   rts
 :       tax
@@ -1023,6 +1032,7 @@ HAL_PUTCH:
 DRAWALL:
         lda #0
         sta FADE
+        FARCALL MARKENTRY       ; (vent markers: under everything else)
         lda MIRROR
         beq :+
         jsr MIRRORDRAW

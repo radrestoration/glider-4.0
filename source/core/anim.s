@@ -446,6 +446,8 @@ AN_BAND:
         sta AN_HO,x
         lda #12
         sta AN_VO,x
+        ldy AN_KIND             ; Glider Crunch (dart, copter), Pop! (balloon)
+        SOUNDY ANSND
         jsr ROLLSTART           ; StartScoreRolling
         lda #3
         sec
@@ -464,6 +466,9 @@ AN_BAND:
         inx
         bne @n
 @rts:   jmp ANLIST
+ANSND:  SOUNDBYTE 6
+        SOUNDBYTE 6
+        SOUNDBYTE 19
 HUNLO:  .byte <0, <100, <200, <300
 HUNHI:  .byte >0, >100, >200, >300
 

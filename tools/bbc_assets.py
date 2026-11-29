@@ -6,7 +6,7 @@ Outputs to build/bbc/: SPR6, bbc_data.inc, BURN, Gknn (BBC copies of build/data'
 group files), disc/ (the packed disc files: Gknn and B0-B9 = BG0-BG9, LZSA2 - see
 lzsa2.py; each is loaded to end at &5800 and unpacked by source/core/lzsa2.s)
 SPR6: per image (glideRct 0-9, shadoRct 0-1, 8 shifts each) the column-trimmed
-keep/data bytes (make_mockup.sprite_image), plus each image's per-column
+keep/data bytes (sprite_image.sprite_image), plus each image's per-column
 (top, count) descriptor, all in the bank; then the unshifted rubber band (BANDSRC).
 Clean room: column-major, 344 lines per byte column, columns 0-39 in bank 4,
 40-63 in bank 5, both from &8002 (&8000-&8001 = zero guard).
@@ -14,17 +14,17 @@ Clean room: column-major, 344 lines per byte column, columns 0-39 in bank 4,
 Cycle objects (candle flames, outlets, grease, drips, toast, ball, fish): their
 pictures never move sideways, so each room's set is pre-shifted for where it sits and
 appended to the BBC copy of the group file, as a chunk list the game copies into the
-picture cache at room entry (main.s HAL_ROOMREADY): bank 5 &BA00-&BFFF (CBASE, CHDR,
-pictures) and bank 4 &B5C2-&BFFF (pictures, above room columns 0-39).  The room's cycle
+picture cache at room entry (main.s HAL_ROOMREADY): bank 5 &BF98-&BFFF (CBASE, SHREDI, CHDR)
+and bank 4 &B5C2-&BFFF (the pictures, above room columns 0-39; 2,622 bytes, the biggest room needs 2,522).  The room's cycle
 block header (make_data.cycles) gets the list's file offset.
   chunk list: [bank, addr lo, addr hi, len lo, len hi, bytes...]..., 0
-  CBASE (&BC00, 16 bytes): per cycle slot, cache image of its kind's picture 0
+  CBASE (&BF98, 16 bytes): per cycle slot, cache image of its kind's picture 0
     (picture p = CBASE + p, the order of source/core/cycles.s FRAMEOF); CBASE[14]:
     the enemies' picture 0 (ANIM_PICS order = source/core/anim.s DA_FRAME)
-  SHREDI (&BC10, 8 bytes): per x & 7, cache image of the shredded glider ($FF: none)
+  SHREDI (&BFA8, 8 bytes): per x & 7, cache image of the shredded glider ($FF: none)
     (shredIt: drawn at the shredder's eventRect.left + 12, so one shift per shredder)
-  CHDR (&BC18, 4 bytes per image, at most CACHE_MAX): W, bank, addr lo, addr hi;
-    at addr: W (top, count) pairs, then the column bytes (make_mockup.sprite_image).
+  CHDR (&BFB0, 4 bytes per image, at most CACHE_MAX): W, bank, addr lo, addr hi;
+    at addr: W (top, count) pairs, then the column bytes (sprite_image.sprite_image).
     Images 0-2 are the rubber band (main.s BANDINIT / BANDMAKE, shifted at runtime
     from BANDSRC), 3 the floating score (render.s FLOATMAKE); the room's start at
     BAND_IMGS.
@@ -39,14 +39,14 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import make_data as md  # noqa: E402
-import make_mockup as mm  # noqa: E402
+import sprite_image as mm  # noqa: E402
 import lzsa2  # noqa: E402
 import render_room as rr  # noqa: E402
 
 OUT = os.path.join(md.ROOT, "build", "bbc")
 BANK4_COLS = 40
 LOADBUF_MAX = 0x2800            # main RAM &3000-&57FF
-CBASE, SHREDI, CHDR, CACHE_MAX, BAND_IMGS = 0xBC00, 0xBC10, 0xBC18, 48, 4
+CBASE, SHREDI, CHDR, CACHE_MAX, BAND_IMGS = 0xBF98, 0xBFA8, 0xBFB0, 20, 4   # the most a room needs is 4 + 16
 ANBASE_SLOT = 14                # CBASE[14]: the room's enemy picture 0 (platform.inc ANBASE)
 # enemies (source/core/anim.s: picture order, and why each is stored at one shift)
 ANIM_PICS = {
@@ -58,7 +58,7 @@ ANIM_PICS = {
 }
 R_ANKIND, R_ANNUM = 11, 12
 BAND_RECTS = [(192, 155, 208, 162), (192, 163, 208, 170), (192, 171, 208, 178)]  # bandRct
-CACHE5 = (CHDR + 4 * CACHE_MAX, 0xC000)       # bank 5 pictures (FARBSS ends below &BA00)
+CACHE5 = (CHDR + 4 * CACHE_MAX, 0xC000)       # bank 5 pictures: none any more (the sound engine has the room)
 CACHE4 = (0x8002 + BANK4_COLS * md.LINES, 0xC000)
 R_ITEMS, R_NEV, R_EV = 26, 31, 64     # source/core/core.inc
 E_SHRED = 18
@@ -104,6 +104,43 @@ DISC = os.path.join(OUT, "disc")
 PACKEND = 0x5800                # packed files end here (platform.inc)
 
 
+BGEND = 0x7A00                  # a packed background is loaded to end here (main screen RAM), then copied to bank 7
+BGMAX = 0x1800                  # bank 7 &A6D0-&BECF holds it (platform.inc BGPACK; the decoder at &BED0)
+HALFMAX = 0x2600                # one half unpacked: &5800-&7DFF (platform.inc BGSRC; &7E00 is BGROWS)
+
+
+def bg_file(d):
+    """a background (342 rows, each PackBits on its own) as two independently packed halves, split at a block of
+    8 rows: [block B of the split, length of half 1 (2)] half 1, half 2, length of it all (2).  The 6502 unpacks
+    one half at a time into main RAM (the screen), so the clean room is scattered from there."""
+    starts, pos = [], 0
+    for _ in range(342):
+        starts.append(pos)
+        out = 0
+        while out < 64:
+            h = d[pos]
+            pos += 1
+            if h < 128:
+                pos += h + 1
+                out += h + 1
+            elif h > 128:
+                pos += 1
+                out += 257 - h
+    assert pos == len(d)
+    best = None
+    for b in range(1, 43):
+        cut = starts[8 * b]
+        worst = max(cut, len(d) - cut)
+        if best is None or worst < best[0]:
+            best = (worst, b, cut)
+    worst, b, cut = best
+    assert worst <= HALFMAX, f"background half {worst} bytes"
+    c1, c2 = lzsa2.compress(d[:cut]), lzsa2.compress(d[cut:])
+    body = bytes([b, len(c1) & 255, len(c1) >> 8]) + c1 + c2
+    assert len(body) <= BGMAX - 2, f"packed background {len(body)} bytes"
+    return body + bytes([len(body) & 255, len(body) >> 8])
+
+
 def pack_files():
     """build/bbc/Gknn and build/data/BGn -> build/bbc/disc/Gknn, Bn (packed)"""
     os.makedirs(DISC, exist_ok=True)
@@ -117,8 +154,7 @@ def pack_files():
             open(os.path.join(DISC, name), "wb").write(lzsa2.pack(d, LOADBUF_MAX))
     for n in range(10):
         d = open(os.path.join(md.ROOT, "build", "data", f"BG{n}"), "rb").read()
-        assert len(d) <= 0x3ED0, "background: bank 7 &8000-&BECF (the decoder at &BED0)"
-        open(os.path.join(DISC, f"B{n}"), "wb").write(lzsa2.pack(d))   # -> bank 7
+        open(os.path.join(DISC, f"B{n}"), "wb").write(bg_file(d))
 
 
 def layout():

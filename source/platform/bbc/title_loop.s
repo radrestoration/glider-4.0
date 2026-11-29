@@ -1,12 +1,15 @@
-; (shared by the BBC title program and the C64 overlay: the includer provides VSYNC, ANIMN,
+; (shared by the BBC title program and the C64 overlay: the includer provides VSYNC, VSYNC2, ANIMN,
 ; KEYS (A = edges: 1 up, 2 down, 4 select), HELP, SCORES, SHOWMENU, SPRINIT, STARTGAME)
 ; ===================================================================== menu loop
 LOOP:   jsr VSYNC                ; the glider in one frame, the plane in the next (each drawn while the
         lda #0                   ;   beam is away from them: the C64 has no time for both in one frame)
         jsr ANIMN
-        jsr VSYNC
+        jsr VSYNC2               ; (the next frame - unless the drawing ran into it already)
+        lda ANBOTH               ; (close together: both done)
+        bne :+
         lda #1
         jsr ANIMN
+:
         jsr KEYS                ; A = key edges
         tax
         and #1                  ; up
@@ -42,6 +45,13 @@ LOOP:   jsr VSYNC                ; the glider in one frame, the plane in the nex
         beq STARTGAME
         cmp #1
         beq @hi
+.ifdef MENU_EXTRA               ; (the BBC's sound / controls items)
+        cmp #3
+        bcc @help
+        jsr MENUEXTRA
+        jmp @back
+@help:
+.endif
         jsr HELP
         jmp @back
 @hi:    jsr SCORES

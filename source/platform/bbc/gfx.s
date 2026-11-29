@@ -156,7 +156,7 @@ BITTAB: .byte $80, $40, $20, $10, $08, $04, $02, $01
 OPUTCH: sec
         sbc #32
         bcc :+
-        cmp #100
+        cmp #94 
         bcc @go
 :       clc
         rts

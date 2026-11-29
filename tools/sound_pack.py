@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""The Mac's sampled sounds (tools/sound_extract.py) as compact SN76489 effect scripts for the BBC
+engine (source/platform/bbc/sound.s): frames from sound_synth.analyse (one every 20 ms), packed as
+
+  0 n PP AAAA   tone, attenuation AAAA (0-14); n = 1: a new period follows (PP = bits 8-9, next byte
+                bits 0-7), n = 0: the period of the last tone frame
+  1 0 RR AAAA   noise, rate RR (0-2: the chip's three fixed rates), attenuation AAAA
+  1 0 11 0000   end of the sound ($B0)
+  1 0 11 AAAA   ($B1-$BF) bass: periodic noise clocked by tone 2, attenuation AAAA - 1, the next byte = tone 2's
+                period N (68-255: 125,000 / (15 N) Hz, 33-122 Hz, below the tone channels)
+  1 1 0 NNNNN   silence for NNNNN + 1 frames (this one and the next ones)
+  1 1 1 NNNNN   the frame before goes on for NNNNN + 1 more frames
+(the last silence of a sound is cut off: the end token silences the chip)
+
+Sounds 1-30 (29, the room music, plays only when nothing else does).  The BBC build puts them in three places, a sound whole
+in one (source/platform/bbc/sound.s): the shadow RAM tail (&5608-&57FF, BURN ends below it; the engine
+itself is there too, then SNDTAB; file SND, loaded at start-up), the end of bank 6 (&BF50-&BFFF, file SND6)
+and bank 7 (after its code: SNDD7, in file FAR7).
+  build/bbc/sound_data.inc  SNDTAB (a word per sound: the address of the byte before its script) + the scripts (segments SNDTAB, SNDDS, SNDD6, SNDDATA)
+  build/bbc/sound_ids.inc   SNDID_n = the engine's number for the Mac's sound n: the clicks and ticks that
+                            do not cut a sound off (LOW_PRIORITY) come first (sound.s: ids below 4)
+
+usage: sound_pack.py [shadow_bytes (default 496)]"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sound_extract  # noqa: E402
+import sound_synth  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, "build", "bbc")
+SHADOW_BASE = 0x5608
+SHADOW_SIZE = 0x5800 - SHADOW_BASE
+ENGINE = 0x147                  # the engine in the shadow RAM (sound.s SNDCODE; ld65 says when this is too small)
+BANK6_SIZE = 0xB0               # &BF50-&BFFF
+FIRST, LAST = 1, 30
+SKIP = ()
+LOW_PRIORITY = (18, 21, 26, 29)  # Click, Score Tick, Little Tick, the room Music: another sound cuts them off, they never cut one
+STOP = 99                       # SOUND 99 (a room load starts): silence - the disc load makes the interrupts stutter
+ORDER = list(LOW_PRIORITY) + [n for n in range(FIRST, LAST + 1) if n not in LOW_PRIORITY + SKIP] + [STOP]
+END = 0xB0
+
+
+def pack(frames):
+    frames = list(frames)
+    while frames and frames[-1][1] == 15 and frames[-1][3] == 15:
+        frames.pop()
+    out = bytearray()
+    last = None
+    i = 0
+    while i < len(frames):
+        f = frames[i]
+        j = i + 1
+        while j < len(frames) and frames[j] == f:
+            j += 1
+        run = j - i
+        period, ta, nr, na = f
+        if ta < 15:
+            if period == last:
+                out.append(ta)
+            else:
+                out += bytes([ta | 0x40 | ((period >> 8) << 4), period & 0xFF])
+            last = period
+            rest = run - 1
+        elif na < 15 and nr == 3:                   # bass: periodic noise, tone 2 period N
+            out += bytes([0xB1 + na, period])
+            rest = run - 1
+        elif na < 15:
+            out.append(0x80 | (nr << 4) | na)
+            rest = run - 1
+        else:                                       # silence: the run is the token
+            while run > 0:
+                k = min(run, 32)
+                out.append(0xC0 | (k - 1))
+                run -= k
+            i = j
+            continue
+        while rest > 0:
+            k = min(rest, 32)
+            out.append(0xE0 | (k - 1))
+            rest -= k
+        i = j
+    out.append(END)
+    return bytes(out)
+
+
+def sounds():
+    got = sound_extract.load()
+    snd = {rid - 1000: pack(sound_synth.analyse(pcm, rate)) for rid, (name, rate, pcm) in sorted(got.items())
+           if FIRST <= rid - 1000 <= LAST and rid - 1000 not in SKIP}
+    snd[STOP] = bytes([END])                        # "sound" 99: nothing, i.e. stops the one playing
+    return snd
+
+
+def main():
+    snd = sounds()
+    cap = {"s": SHADOW_SIZE - ENGINE - 2 * len(snd), "6": BANK6_SIZE, "7": 1 << 16}
+    where, used = {}, {"s": 0, "6": 0, "7": 0}
+    for n in sorted(snd, key=lambda n: -len(snd[n])):          # the longest first: best fit
+        for k in "s67":
+            if used[k] + len(snd[n]) <= cap[k]:
+                where[n] = (k, used[k])
+                used[k] += len(snd[n])
+                break
+    seg = {"s": ("SNDDS", "SNDDS"), "6": ("SNDD6", "SNDD6"), "7": ("SNDD7", "SNDD7")}
+    blobs = {k: bytearray() for k in "s67"}
+    for n in sorted(snd, key=lambda n: where[n][1]):
+        k, off = where[n]
+        assert off == len(blobs[k])
+        blobs[k] += snd[n]
+    os.makedirs(OUT, exist_ok=True)
+    L = ["; generated by tools/sound_pack.py: the sound scripts (source/platform/bbc/sound.s)",
+         ".segment \"SNDTAB\"", "SNDTAB:"]
+    for n in ORDER:
+        k, off = where[n]
+        L.append(f"        .word {seg[k][1]}{off - 1:+d}   ; Mac sound {n}")
+    for k in "s67":
+        L.append(f".segment \"{seg[k][0]}\"")
+        L.append(f"{seg[k][1]}:")
+        for i in range(0, len(blobs[k]), 16):
+            L.append("        .byte " + ",".join("$%02X" % b for b in blobs[k][i:i + 16]))
+    open(os.path.join(OUT, "sound_data.inc"), "w").write("\n".join(L) + "\n")
+    open(os.path.join(OUT, "sound_ids.inc"), "w").write(
+        "; generated by tools/sound_pack.py: the engine's number of each Mac sound (platform.inc SOUND)\n" +
+        "".join(f"SNDID_{n} = {i + 1}\n" for i, n in enumerate(ORDER)))
+    print(f"{len(snd)} sounds: shadow RAM {used['s']} of {cap['s']} (+ engine {ENGINE} + table {2 * len(snd)}), "
+          f"bank 6 {used['6']} of {cap['6']}, bank 7 {used['7']}")
+
+
+if __name__ == "__main__":
+    main()

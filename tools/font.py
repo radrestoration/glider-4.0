@@ -5,9 +5,9 @@ Glyph cell: 8 rows.  Row 0 is blank, capitals and digits use rows 1-6, lower cas
 x-height rows 3-6, descenders row 7.  Widths 1-5 px, one blank column between glyphs.
 
 Binary (build/data/FONT, loaded by the platform; shared by every port):
-  800 bytes  glyph rows: (char-32)*8 + row, pixels left-aligned, bit 7 = leftmost
-  100 bytes  advance widths (glyph width, the platform adds 1)
-Characters 32-131: ASCII, plus strip icons 128-130 (glider, band, battery); anything not
+  752 bytes  glyph rows: (char-32)*8 + row, pixels left-aligned, bit 7 = leftmost
+   94 bytes  advance widths (glyph width, the platform adds 1)
+Characters 32-125: ASCII up to 'z', plus strip icons 123-125 (glider, band, battery); anything not
 drawn here renders as '?'.
 """
 import os
@@ -108,17 +108,13 @@ G = {
     "x": ["....", "....", "#..#", ".##.", ".##.", "#..#", ""],
     "y": ["....", "....", "#..#", "#..#", "#..#", ".###", "###."],
     "z": ["....", "....", "####", "..#.", ".#..", "####", ""],
-    "{": ["..#", ".#.", "##.", ".#.", ".#.", "..#", ""],
-    "|": ["#", "#", "#", "#", "#", "#", "#"],
-    "}": ["#..", ".#.", ".##", ".#.", ".#.", "#..", ""],
-    "~": ["....", ".#.#", "#.#.", "", "", "", ""],
-    # icons for the strip (codes 128-130, see ICON_*)
-    chr(128): ["#.......", "###.....", ".#####..", "..######", ".#####..", "#.#.....", ""],  # glider
-    chr(129): ["......", ".####.", "#....#", "#....#", ".####.", "", ""],                   # band
-    chr(130): [".##.", "####", "#..#", "####", "####", "####", ""],                         # battery
+    # icons for the strip (codes 123-125, see ICON_*: where { | } would be, which no text uses)
+    chr(123): ["#.......", "###.....", ".#####..", "..######", ".#####..", "#.#.....", ""],  # glider
+    chr(124): ["......", ".####.", "#....#", "#....#", ".####.", "", ""],                   # band
+    chr(125): [".##.", "####", "#..#", "####", "####", "####", ""],                         # battery
 }
-ICON_GLIDER, ICON_BAND, ICON_BATTERY = 128, 129, 130
-FIRST, LAST = 32, 131                 # characters in the font (inclusive)
+ICON_GLIDER, ICON_BAND, ICON_BATTERY = 123, 124, 125
+FIRST, LAST = 32, 125                 # characters in the font (inclusive)
 
 
 def glyph(ch):
@@ -170,7 +166,7 @@ if __name__ == "__main__":
         from PIL import Image
         lines = [" !\"#$%&'()*+,-./0123456789:;<=>?@",
                  "ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`",
-                 "abcdefghijklmnopqrstuvwxyz{|}~",
+                 "abcdefghijklmnopqrstuvwxyz",
                  "Shelf Room  Room 12  Gliders 5",
                  "The Attic's Clutter (Upstairs)"]
         img = np.zeros((8 * len(lines), 320), np.uint8)

@@ -304,14 +304,14 @@ MCOL1:
         sta DSTP
         bcc :+
         inc DSTP+1
-:       ldx MCOL                ; the clean room: VCOL[column] + Q0
-        clc
-        lda VCOLLO,x
-        adc Q0
+:       ldx MCOL                ; the clean room: the cell of the column at line Q0 (the next cell down is 512 on)
+        lda Q0
+        ldy Q0+1
+        jsr CELLP
+        lda DP
         sta @l+1
         sta @rl+1
-        lda VCOLHI,x
-        adc Q0+1
+        lda DP+1
         sta @l+2
         sta @rl+2
         lda MMODE
@@ -385,7 +385,7 @@ MCOL1:
         bcc :+
         lda #8
 :       sta @cp+1
-@l:     lda $FFFF,x             ; (patched) the clean room
+@l:     lda $FFFF,y             ; (patched) the clean room's cell
 @k:     and $FFFF,x             ; (patched) keep
 @d:     ora $FFFF,x             ; (patched) data
         sta (DSTP),y
@@ -394,8 +394,11 @@ MCOL1:
 @cp:    cpy #8
         bne @l
         jsr MNEXT
-        bcc @cell
-        rts
+        bcs :+
+        inc @l+2                ; the clean room's next cell: 512 on
+        inc @l+2
+        jmp @cell
+:       rts
 @restore:
         ldx #0
         lda MY0
@@ -408,15 +411,17 @@ MCOL1:
         bcc :+
         lda #8
 :       sta @rcp+1
-@rl:    lda $FFFF,x             ; (patched) the clean room
+@rl:    lda $FFFF,y             ; (patched) the clean room's cell
         sta (DSTP),y
-        inx
         iny
 @rcp:   cpy #8
         bne @rl
         jsr MNEXT
-        bcc @rcell
-        rts
+        bcs :+
+        inc @rl+2
+        inc @rl+2
+        jmp @rcell
+:       rts
 
 ; after a cell: C = 1 if the column is done, else the next cell row (DSTP + 320, Y = 0)
 MNEXT:  lda MLEND

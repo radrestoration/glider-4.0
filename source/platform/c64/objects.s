@@ -86,13 +86,21 @@ OBJMAIN:
         beq @rts                ; (being invalidated: a redraw is due)
         stx OB_BUF
         jsr OB_ERASE
-        jmp OB_DRAW
+        jsr OB_DRAW
+        jmp OB_MARK
 @full:  ldx RD_BUF              ; a fresh bitmap: nothing is in it
         stx OB_BUF
         lda #0
         sta EL_N,x
-        jmp OB_DRAW
+        jsr OB_DRAW
+        jmp OB_MARK
 @rts:   rts
+
+; the vent markers (marks.s: a window of the room file, none in a room with a mirror) over the bitmap OB_BUF
+OB_MARK: lda MIRROR
+        bne :+
+        jmp MARKWIN
+:       rts
 
 ; a new room: no objects drawn, the picture tables from the cycle block's platform offset
 OB_INIT:
@@ -487,18 +495,17 @@ OB_COL:
         lda DSTP+1
         adc T1
         sta DSTP+1
-        ldx OB_SBX              ; the clean room column: VCOL[SBX + i] + first line
-        clc
-        txa
+        clc                     ; the clean room: the cell of column SBX + i at the first line (cell rows: the next
+        lda OB_SBX              ;   cell down is 512 on)
         adc OB_I
         tax
-        clc
-        lda VCOLLO,x
-        adc OB_F
+        lda OB_F
+        ldy OB_F+1
+        jsr CELLP
+        lda DP
         sta @l+1
         sta @rl+1
-        lda VCOLHI,x
-        adc OB_F+1
+        lda DP+1
         sta @l+2
         sta @rl+2
         clc                     ; keep bytes: column bytes + skipped lines; data: + count more
@@ -530,7 +537,7 @@ OB_COL:
         bcc :+
         lda #8
 :       sta @cp+1
-@l:     lda $FFFF,x             ; (patched) the clean room
+@l:     lda $FFFF,y             ; (patched) the clean room's cell
 @m:     and $FFFF,x             ; (patched) keep
 @d:     ora $FFFF,x             ; (patched) data
         sta (DSTP),y
@@ -545,6 +552,8 @@ OB_COL:
         beq @rts
         sta OB_LEND
         jsr OB_NEXT
+        inc @l+2                ; the clean room's next cell: 512 on
+        inc @l+2
         ldy #0
         jmp @cell
 @restore:
@@ -553,9 +562,8 @@ OB_COL:
         bcc :+
         lda #8
 :       sta @rcp+1
-@rl:    lda $FFFF,x             ; (patched) the clean room
+@rl:    lda $FFFF,y             ; (patched) the clean room's cell
         sta (DSTP),y
-        inx
         iny
 @rcp:   cpy #8
         bne @rl
@@ -566,6 +574,8 @@ OB_COL:
         beq @rts
         sta OB_LEND
         jsr OB_NEXT
+        inc @rl+2
+        inc @rl+2
         ldy #0
         jmp @rcell
 @rts:   rts

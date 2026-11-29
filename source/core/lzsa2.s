@@ -10,7 +10,8 @@
 ; A packed disc file is that block + its length (2 bytes): the loader puts the file's
 ; end at the top of the buffer, so the block starts at (end - 2) - length.
 
-.segment "DEC"
+; (the includer defines LZSEG: the segment this goes to)
+.segment LZSEG
 LZSA2:  ldy #0
         lda #$FF                ; no nibble pending
         sta T0

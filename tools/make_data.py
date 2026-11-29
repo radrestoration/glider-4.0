@@ -59,7 +59,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import house as housemod  # noqa: E402
 import render_room as rr  # noqa: E402
 import font  # noqa: E402
-import make_mockup as mm  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "build", "data")
@@ -323,12 +322,14 @@ def cycles(room):
         n += 1
     assert n <= CYCLE_MAX, f"{n} cycle objects in room '{room['name']}'"
     # header: count, platform offset (2), flags (bit 0: a window is open - the glider is blown
-    # about; bit 1: a mirror), the mirror's rectangle l t r b (the object inset 5)
+    # about; bit 1: a mirror; bit 2: a window), the mirror's rectangle l t r b (the object inset 5)
     flags, mir = 0, (0, 0, 0, 0)
     for o in room["objects"][:room["nobj"]]:
         t, l, b, r = o["rect"]
-        if o["kind"] == 37 and o["isOn"]:
-            flags |= 1
+        if o["kind"] == 37:
+            flags |= 4                      # a window (open or not): the lightning
+            if o["isOn"]:
+                flags |= 1
         if o["kind"] == 41:
             flags |= 2
             mir = (l + 5, t + 5, r - 5, b - 5)

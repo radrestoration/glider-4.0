@@ -3,7 +3,7 @@
 ;
 ; Mode 4 (320x256, 1 bpp) at 1:1 with the Mac art; the camera follows the glider inside
 ; the 512x342 room.  Double buffered (main + shadow screen at &5800, flipped in the vsync
-; event), hardware scroll in 8 px / 8 line steps; see mockup/mock.s for the measured
+; event), hardware scroll in 8 px / 8 line steps; see NOTES.md for the measured
 ; design.  The top two character rows of the window are a fixed status strip, kept in
 ; place in software: sprites are clipped below it and it is redrawn when the camera moves.
 ;
@@ -36,6 +36,14 @@
 .include "vars.s"               ; core variables first: zero page must be known before use
 
 .zeropage
+HASWIN: .res 1                  ; the room has a window (the lightning, far7.s)
+SNDNEW: .res 1                  ; sound.s: the sound asked for (SOUND), 0 none
+SNDCUR: .res 1                  ;   the sound playing, 0 none
+SNDPTR: .res 2                  ;   its script
+SNDHOLD: .res 1                 ;   frames to go before the next token
+SNDNR:  .res 1                  ;   noise rate set ($FF none)
+SNDT:   .res 1                  ;   the token
+SNDHI:  .res 1
 SCR:    .res 2                  ; screen cell address
 VP:     .res 2                  ; clean room pointer
 COLB:   .res 2
@@ -125,6 +133,9 @@ EL_YH:  .res 2*EL_MAX
 EL_IMG: .res 2*EL_MAX
 FILEBLK: .res 18
 NAMEBUF: .res 8                 ; ":d.Gknn" CR
+ROOMON: .res 1                  ; a room is on the screen (bbcmark.s FADEOUT / FADEIN)
+BGBLKS: .res 1                  ; BGSWITCH: blocks to go before the background's second half
+SNDBASSN: .res 1                ; sound.s SNDBASS: updates since the last duh-dum
 PLAYERNAME: .res 25             ; playerName for the high scores (length, 24 characters)
 
 .code
@@ -152,6 +163,9 @@ LOOP:
         jsr RASTER_OFF
 .endif
         jsr QUEUEFLIP
+        lda ROOMON
+        bne LOOP
+        FARCALL FADEIN          ; (bbcmark.s) the first frame of a new room is shown: the ink comes back
         jmp LOOP
 
 ; ===================================================================== far calls
@@ -187,8 +201,12 @@ FARJSR: sta FA_A
         pha
         lda #<(FARRET-1)
         pha
+        lda FTGT+1              ; the code of bank 7 is below &A400, bank 5's from there on
+        cmp #$A4
+        lda #7
+        bcc :+
         lda #FARBANK
-        jsr HAL_PAGE
+:       jsr HAL_PAGE
         ldy FA_Y
         lda FA_P
         pha
@@ -259,7 +277,19 @@ EVT:    php
         sbc TARGET
         bmi @done
         jsr FLIPNOW
-@done:  pla
+@done:  lda SNDNEW              ; sound.s: a frame of the sound, from bank 5 (the bank paged
+        ora SNDCUR              ;   before comes back)
+        beq @nosnd
+        lda ROMSEL_SH
+        pha
+        lda #FARBANK
+        sta ROMSEL_SH
+        sta ROMSEL
+        jsr SNDTICK             ; (keeps X and Y)
+        pla
+        sta ROMSEL_SH
+        sta ROMSEL
+@nosnd: pla
         plp
         rts
 @chain: plp
@@ -285,30 +315,6 @@ FLIPNOW:
         sta PENDING
         rts
 
-; shadow screen: white (the first room build shows it)
-CLRSHADOW:
-        sei
-        lda ACCCON
-        ora #4
-        sta ACCCON
-        cli
-        lda #$58
-        sta PTR+1
-        ldy #0
-        sty PTR
-        tya
-:       sta (PTR),y
-        iny
-        bne :-
-        inc PTR+1
-        bpl :-
-        sei
-        lda ACCCON
-        and #$FB
-        sta ACCCON
-        cli
-        rts
-
 
 HAL_PAGE:
         cmp CURBANK
@@ -317,41 +323,6 @@ HAL_PAGE:
         sta ROMSEL_SH
         sta ROMSEL
 :       rts
-
-; main RAM &3000-&57FF -> shadow RAM, a page at a time through bank 4 &B600 (sideways
-; RAM is the same whichever of main / shadow ACCCON X selects).  Below &3000: with X set
-; the CPU fetches &3000-&7FFF from shadow RAM too.
-SHADOWCOPY:
-        lda #$FF
-        sta CURBANK
-        lda #4
-        jsr HAL_PAGE
-        lda #>BURNHDR
-        sta PTR+1
-        ldy #0
-        sty PTR
-@page:  lda (PTR),y
-        sta $B600,y
-        iny
-        bne @page
-        sei
-        lda ACCCON
-        ora #4
-        sta ACCCON
-:       lda $B600,y
-        sta (PTR),y
-        iny
-        bne :-
-        lda ACCCON
-        and #$FB
-        sta ACCCON
-        cli
-        inc PTR+1
-        lda PTR+1
-        cmp #$58
-        bne @page
-        rts
-
 
 ; ===================================================================== keyboard
 ; internal key numbers (b-em src/keydef-allegro.c): Z $61 X $42 T $23 R $33 RETURN $49
@@ -397,33 +368,22 @@ KEYS:   lda #0
         lda PAUSED              ; Q while paused: end the game (to the title on the BBC)
         beq :+
         jmp GAMEEND
-:       lda #0
-        sta KEYS_NOW
-        lda #$49                ; RETURN: battery (Mac default energy key)
+:       lda #0                  ; the four control keys (PREF_KEYS: left, right, energy, band; the title's
+        sta KEYS_NOW            ;   key screen changes them)
+        ldx #3
+@k:     stx T3
+        lda PREF_KEYS,x
         jsr INKEY
         bne :+
-        lda #K_ENERGY
-        sta KEYS_NOW
-:       lda #$62                ; SPACE: band (Mac default band key)
-        jsr INKEY
-        bne :+
+        ldx T3
         lda KEYS_NOW
-        ora #K_BAND
+        ora KEYMASK,x
         sta KEYS_NOW
-:       lda #$61
-        jsr INKEY
-        bne :+
-        lda KEYS_NOW
-        ora #K_LEFT
-        sta KEYS_NOW
+:       ldx T3
+        dex
+        bpl @k
         rts
-:       lda #$42
-        jsr INKEY
-        bne :+
-        lda KEYS_NOW
-        ora #K_RIGHT
-        sta KEYS_NOW
-:       rts
+KEYMASK: .byte K_LEFT, K_RIGHT, K_ENERGY, K_BAND
 
 ; ===================================================================== timing display
 ; (DEBUG builds only: the paper turns cyan while the game computes a frame)
@@ -456,7 +416,13 @@ SETPAPER:
 .include "pickups.s"
 .include "cycles.s"
 .include "anim.s"
+.include "marks.s"
+.include "bbcmark.s"
+.include "sound.s"
+.include "far7.s"
+.define LZSEG "DEC"            ; (bank 7, file DEC7)
 .include "lzsa2.s"
+.undefine LZSEG
 
 
 ; ===================================================================== start-up (BOOTI)
@@ -498,8 +464,20 @@ START:
         lda UV_ACR
         and #$DF
         sta UV_ACR
-        jsr CLRSHADOW
-        sei
+        lda #$FF                ; (FARCALL pages the bank back: none of ours)
+        sta CURBANK
+        FARCALL CLRSHADOW       ; (far7.s, bank 7)
+        lda PREF_MAGIC          ; the title's preferences, or the defaults
+        cmp #$A5
+        beq @pref
+        ldx #3
+:       lda KEYDEF,x
+        sta PREF_KEYS,x
+        dex
+        bpl :-
+        inx
+        stx PREF_SOUND
+@pref:  sei
         lda EVNTV
         sta OLDEVNT
         lda EVNTV+1
@@ -522,6 +500,7 @@ START:
         ldx #5
         jsr GUARD
         jsr LOADBURN
+        jsr LOADSND
         jsr BANDINIT
         jmp BEGIN               ; (the first room build loads over this code)
 
@@ -547,8 +526,55 @@ LOADBURN:
         ldy #>FILEBLK
         jsr OSFILE
 
-        jmp SHADOWCOPY
+        lda #<BURNHDR           ; main RAM &3000-&57FF -> the same in the shadow RAM
+        sta PTR
+        sta P2
+        lda #>BURNHDR
+        sta PTR+1
+        sta P2+1
+        lda #0
+        sta T0
+        lda #$28
+        sta T1
+        FARCALL COPYSH          ; (far7.s)
+        rts
 BURNNAME: .byte "BURN",13
+
+; SND (tools/sound_pack.py) -> main RAM &3000 (free now) -> the shadow RAM tail SND_SHADOW .. &57FF
+; (sound.s: the engine reads the scripts from there)
+LOADSND:
+        lda #<SNDNAME
+        sta FILEBLK
+        lda #>SNDNAME
+        sta FILEBLK+1
+        lda #<BURNHDR
+        sta FILEBLK+2
+        lda #>BURNHDR
+        sta FILEBLK+3
+        lda #$FF
+        sta FILEBLK+4
+        sta FILEBLK+5
+        lda #0
+        sta FILEBLK+6
+        lda #$FF
+        ldx #<FILEBLK
+        ldy #>FILEBLK
+        jsr OSFILE
+        lda #<BURNHDR
+        sta PTR
+        lda #>BURNHDR
+        sta PTR+1
+        lda #<SND_SHADOW
+        sta P2
+        lda #>SND_SHADOW
+        sta P2+1
+        lda #<SND_SHADOW_N
+        sta T0
+        lda #>SND_SHADOW_N
+        sta T1
+        FARCALL COPYSH
+        rts
+SNDNAME: .byte "SND",13
 
 ; X = bank: zero &8000-&8001 there (A = 0 on entry and exit)
 GUARD:  txa
@@ -558,6 +584,7 @@ GUARD:  txa
         sta $8001
         rts
 
+KEYDEF: .byte $61, $42, $49, $62        ; Z X RETURN SPACE (the Mac's , . Return Space)
 VDUINIT:
         .byte 22,4              ; MODE 4
         .byte 23,1,0,0,0,0,0,0,0,0      ; cursor off

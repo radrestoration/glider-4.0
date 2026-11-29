@@ -31,7 +31,7 @@ HOUSE  ?= The House
 
 CORE       := $(wildcard source/core/*.s source/core/*.inc)
 DATA_TOOLS := tools/make_data.py tools/font.py tools/render_room.py tools/quickdraw.py tools/furniture.py \
-              tools/house.py tools/macres.py tools/pict1.py tools/make_mockup.py
+              tools/house.py tools/macres.py tools/pict1.py tools/sprite_image.py
 DATA_DONE  := build/data/core_data.inc
 
 BBC_SRC    := $(wildcard source/platform/bbc/*.s source/platform/bbc/*.inc) source/platform/bbc/link.cfg
@@ -55,8 +55,11 @@ $(DATA_DONE): $(DATA_TOOLS)
 build/bbc/bbc_data.inc: tools/bbc_assets.py $(DATA_TOOLS) $(DATA_DONE)
 	$(PYTHON) tools/bbc_assets.py
 
+build/bbc/sound_data.inc build/bbc/sound_ids.inc &: tools/sound_pack.py tools/sound_synth.py tools/sound_extract.py
+	$(PYTHON) tools/sound_pack.py
+
 bbc: $(BBC_PRG) ## BBC Master program (build/bbc/GLIDER)
-$(BBC_PRG): $(CORE) $(BBC_SRC) $(DATA_DONE) build/bbc/bbc_data.inc
+$(BBC_PRG): $(CORE) $(BBC_SRC) $(DATA_DONE) build/bbc/bbc_data.inc build/bbc/sound_data.inc
 	$(CA65) -g -I source/core -I source/platform/bbc -I build/data -I build/bbc \
 	    --bin-include-dir build/data \
 	    -o build/bbc/glider.o source/platform/bbc/main.s
@@ -71,7 +74,7 @@ build/bbc/title_data.inc: tools/title_assets.py tools/font.py tools/lzsa2.py $(D
 
 bbc-title: $(BBC_TITLE) ## BBC title program (build/bbc/TITLE: menu, high scores, help; chains the game)
 $(BBC_TITLE): $(BBC_SRC) source/platform/bbc/title/title.s source/platform/bbc/title/title.cfg build/bbc/title_data.inc build/bbc/title_zp.inc build/bbc/bbc_data.inc
-	$(CA65) -g -I source/platform/bbc -I build/bbc -I build/data \
+	$(CA65) -g -I source/core -I source/platform/bbc -I build/bbc -I build/data \
 	    -o build/bbc/title.o source/platform/bbc/title/title.s
 	$(LD65) -C source/platform/bbc/title/title.cfg --dbgfile build/bbc/title.dbg \
 	    -m build/bbc/title.map -o $@ build/bbc/title.o
@@ -99,7 +102,7 @@ bbc-test: $(BBC_PRG) ## headless check of the BBC build: every room build + a fl
 	$(PYTHON) source/platform/bbc/sim_test.py $(ROOMS)
 
 # ---- C64
-build/c64/c64_data.inc: tools/c64_assets.py tools/make_data.py
+build/c64/c64_data.inc: tools/c64_assets.py tools/make_data.py tools/render_room.py
 	$(PYTHON) tools/c64_assets.py
 
 c64: $(C64_PRG) ## C64 program (prototype)
@@ -108,17 +111,19 @@ C64_SHARED := $(addprefix source/platform/bbc/,gfx.inc gfx.s scores.s gover.s ti
 build/c64/ovl_data.inc: tools/c64_ovl_assets.py tools/title_assets.py tools/font.py tools/lzsa2.py $(DATA_DONE)
 	$(PYTHON) tools/c64_ovl_assets.py
 
-$(C64_PRG): $(CORE) $(C64_SRC) $(DATA_DONE) build/c64/c64_data.inc build/c64/ovl_data.inc $(C64_SHARED)
+build/c64/sound_data.inc build/c64/sound_ids.inc &: tools/c64_sound.py tools/sound_synth.py tools/sound_extract.py
+	$(PYTHON) tools/c64_sound.py
+
+$(C64_PRG): $(CORE) $(C64_SRC) $(DATA_DONE) build/c64/c64_data.inc build/c64/ovl_data.inc build/c64/sound_data.inc $(C64_SHARED)
 	$(CA65) -g -I source/core -I source/platform/c64 -I build/data -I build/c64 -I source/platform/bbc \
 	    --bin-include-dir build/data --bin-include-dir build/c64 \
 	    -o build/c64/glider.o source/platform/c64/main.s
 	$(LD65) -C source/platform/c64/link.cfg -m build/c64/glider.map --dbgfile build/c64/glider.dbg -o $@ build/c64/glider.o
 
 C64_D81 := build/glider-c64.d81
-C64_D64 := build/glider-c64.d64
-c64-disk: $(C64_D81) ## C64 discs: .d81 (whole house) + .d64 (as many rooms as fit, for 1541 timing)
-$(C64_D81) $(C64_D64) &: $(C64_PRG) source/platform/c64/make_disc.py
-	$(PYTHON) source/platform/c64/make_disc.py $(C1541) $(C64_D81) $(C64_D64)
+c64-disk: $(C64_D81) ## C64 disc: .d81 (whole house)
+$(C64_D81): $(C64_PRG) source/platform/c64/make_disc.py
+	$(PYTHON) source/platform/c64/make_disc.py $(C1541) $(C64_D81)
 
 c64-ovl-test: $(C64_PRG) ## headless check of the C64 overlay: title, help, scores, game over + SCORES saved, closing
 	$(PYTHON) source/platform/c64/ovl_test.py
@@ -126,11 +131,8 @@ c64-ovl-test: $(C64_PRG) ## headless check of the C64 overlay: title, help, scor
 c64-test: $(C64_PRG) ## headless check of the C64 build: room builds + a flight, pixel-exact
 	$(PYTHON) source/platform/c64/sim_test.py $(ROOMS)
 
-# ---- mock-up (scrolling/rendering measurement, BBC)
-mockup: ## the earlier BBC scrolling/rendering mock-up (mockup/)
-	$(MAKE) -C mockup
 
 clean: ## remove build products (not the shared data)
 	rm -f build/bbc/GLIDER build/bbc/glider.* $(BBC_DISC) $(C64_PRG) build/c64/glider.*
 
-.PHONY: all help data bbc bbc-disk bbc-test c64 c64-disk c64-test c64-ovl-test mockup clean
+.PHONY: all help data bbc bbc-disk bbc-test c64 c64-disk c64-test c64-ovl-test clean

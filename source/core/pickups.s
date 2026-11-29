@@ -15,9 +15,12 @@ COLLIDE2:
         jmp LIGHTON
 :       cmp #E_AIRON
         bne :+
-        lda #0                  ; airOnIt: if airOut, airOut := FALSE
+        lda AIROUT              ; airOnIt: if airOut, airOut := FALSE
+        beq @rts
+        SOUND 3                 ; Blower On
+        lda #0
         sta AIROUT
-        rts
+@rts:   rts
 :       cmp #E_AWARD
         beq @get
         cmp #E_EXTRA
@@ -41,6 +44,8 @@ COLLIDE2:
         lda #0                  ; eventKind[who, 1] := 0
         sta RECORD+R_EV+10,x
         sta RECORD+R_EV+11,x
+        ldy T5                  ; the clock rings, ...
+        SOUNDY PICKSND-E_AWARD
         jsr FLOATSCORE          ; FloatTheScore(eventKind[who, 1]) (all five)
         lda T5
         cmp #E_ENERGIZE
@@ -97,11 +102,21 @@ LIGHTON:
         lda LIGHTSOUT
         bne :+
         rts
-:       lda #0
+:       SOUND 18                ; Click
+        lda #0
         ldx ROOM
         sta CONDNOW-1,x
         NEARCALL BUILDROOM      ; (sets ROOMCHG: SearchRects stops)
         rts
+
+; the pickups' sounds by effect: Alarm Clock, Guitar 1 (the paper), -, Whistle, Energize, Guitar 2 (bands)
+PICKSND:
+        SOUNDBYTE 5
+        SOUNDBYTE 10
+        SOUNDBYTE 0
+        SOUNDBYTE 13
+        SOUNDBYTE 9
+        SOUNDBYTE 12
 
 ; A = object index 1-16 in this room -> its COLLECTED bit set
 COLLECTBIT:
@@ -218,7 +233,11 @@ REMOVEITEM:
         pha
         lda SW
         sta CJ
-@c:     ldx CC_COL
+@c:
+.ifdef CLEAN_ROWS
+        jsr PUTCOL
+.else
+        ldx CC_COL
         lda VCOLBANK,x
         jsr HAL_PAGE
         clc
@@ -234,6 +253,7 @@ REMOVEITEM:
         iny
         cpy SH
         bne :-
+.endif
         jsr ADDSH
         inc CC_COL
         dec CJ
@@ -300,6 +320,7 @@ BUMP:   lda ROLLING
         sbc TOT+1
         lda ROLL+2
         sbc TOT+2
+        SOUNDFREE 21            ; Score Tick (keeps C; the last tick too: the Mac has none)
         bcc @show
         lda #0
         sta ROLLING
@@ -488,12 +509,14 @@ LOGICEND:
         dec FLTT
 :       jsr MOVEAN              ; MoveAnimates, then MoveCycleObs
         jsr CYMOVE
+        STORMTICK               ; (BBC: the windows' lightning)
         inc LOOPS
         bne :+
         inc LOOPS+1
         bne :+
         dec LOOPS+1             ; (stays at $FF00+)
-:       jsr BUMP
+:       SOUNDBASS
+        jsr BUMP
         lda BONUST
         beq :+
         dec BONUST
@@ -513,6 +536,7 @@ PUSHIT: jsr FIREBAND
         bne :+
         dec ENERGY+1
 :       dec ENERGY
+        SOUND 26                ; Little Tick
         lda #16                 ; (isRight and isForward) or (not isRight and not isForward)
         ldx ISRIGHT
         cpx ISFWD
@@ -553,6 +577,7 @@ FIREBAND:
         lda BANDS
         beq @rts
         dec BANDS
+        SOUND 11                ; Fire Band
         lda #1
         sta BANDON
         lda #0

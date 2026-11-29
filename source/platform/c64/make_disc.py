@@ -11,7 +11,7 @@ Group files and backgrounds are LZSA2-packed (tools/lzsa2.py) and get a load add
 puts their end at $C800 (the game loads them at their own address and unpacks in place
 to $8800); the house headers get $8800 (loaded with secondary address 0 to HDR).  Names are written in lower case, which c1541 turns into
 the plain PETSCII capitals the game asks for ("G00", "BG3").
-usage: make_disc.py <c1541> <out.d81> <out.d64>"""
+usage: make_disc.py <c1541> <out.d81> [<out.d64>]"""
 import os
 import subprocess
 import sys
@@ -51,7 +51,8 @@ def write(c1541, image, kind, files, tmp):
 
 
 def main():
-    c1541, d81, d64 = sys.argv[1:4]
+    c1541, d81 = sys.argv[1:3]
+    d64 = sys.argv[3] if len(sys.argv) > 3 else None   # the 1541 disc is optional (not built by make)
     with tempfile.TemporaryDirectory() as tmp:
         def prg(name):
             data = open(os.path.join(CD if name[0] == "G" else D, name), "rb").read()
@@ -85,27 +86,27 @@ def main():
         allf = [(n, p) for n, (p, _) in ovlf] + [(n.lower(), prg(n)[0]) for n in bgs + groups + ["SCORES"]]
         write(c1541, d81, "d81", [("glider", PRG)] + allf, tmp)
 
-        rbg = rooms_bg()
-        h0 = prg("H0")
-        sc = prg("SCORES")
-        used = blocks(os.path.getsize(PRG)) + blocks(h0[1]) + blocks(sc[1]) + sum(blocks(sz) for _, (_, sz) in ovlf)
-        files, have_bg = [("glider", PRG), ("h0", h0[0]), ("scores", sc[0])] + [(n, p) for n, (p, _) in ovlf], set()
-        last = 0
-        for room in range(len(rbg)):
-            need = []
-            if rbg[room] != 0xFF and rbg[room] not in have_bg:
-                need.append(f"BG{rbg[room]}")
-            new = [(n, prg(n)) for n in [f"G0{room:02d}"] + sorted(set(need))]
-            cost = sum(blocks(sz) for _, (_, sz) in new)
-            if used + cost > D64_BLOCKS:
-                break
-            used += cost
-            have_bg |= {int(n[2:]) for n in need}
-            files += [(n.lower(), p) for n, (p, _) in new]
-            last = room + 1
-        write(c1541, d64, "d64", files, tmp)
-    print(f"wrote {d81} (every house file), {d64} (rooms 1-{last}, {used} of "
-          f"{D64_BLOCKS} blocks)")
+        if d64:
+            rbg = rooms_bg()
+            h0 = prg("H0")
+            sc = prg("SCORES")
+            used = blocks(os.path.getsize(PRG)) + blocks(h0[1]) + blocks(sc[1]) + sum(blocks(sz) for _, (_, sz) in ovlf)
+            files, have_bg = [("glider", PRG), ("h0", h0[0]), ("scores", sc[0])] + [(n, p) for n, (p, _) in ovlf], set()
+            last = 0
+            for room in range(len(rbg)):
+                need = []
+                if rbg[room] != 0xFF and rbg[room] not in have_bg:
+                    need.append(f"BG{rbg[room]}")
+                new = [(n, prg(n)) for n in [f"G0{room:02d}"] + sorted(set(need))]
+                cost = sum(blocks(sz) for _, (_, sz) in new)
+                if used + cost > D64_BLOCKS:
+                    break
+                used += cost
+                have_bg |= {int(n[2:]) for n in need}
+                files += [(n.lower(), p) for n, (p, _) in new]
+                last = room + 1
+            write(c1541, d64, "d64", files, tmp)
+    print(f"wrote {d81} (every house file)" + (f", {d64} (rooms 1-{last}, {used} of {D64_BLOCKS} blocks)" if d64 else ""))
 
 
 if __name__ == "__main__":

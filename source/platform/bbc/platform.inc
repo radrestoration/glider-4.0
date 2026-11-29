@@ -4,19 +4,21 @@ WIN_ROWS = 32
 STRIP_LINES = 8                 ; status strip: top cell row
 LOADBUF = $3000                 ; group file: main RAM &3000-&57FF (below the screen), cached
 BGROWS  = $7E00                 ; room build scratch: bottom of the main screen (shadow shown)
-BGSRC   = $8000                 ; packed (PackBits rows) background: bank 7 (unpacked there, cached)
-BGBANK  = 7
+BGSRC   = $5800                 ; the background's PackBits rows, one half at a time: the main screen's RAM (shadow shown)
+BGBANK  = 4                     ; (a bank to page while its rows are scattered: any room bank)
+BGPACK  = $A6D0                 ; the packed background (tools/bbc_assets.py bg_file) stays in bank 7 up to the decoder
+BGEND   = $7A00                 ; (its disc file is loaded to end here, then copied to BGPACK)
 ; bank 5: guard &8000-&8001, room columns 40-63 &8002-&A041, then:
 STRIPIMG = $A100                ; 320-byte strip image (one cell row, screen layout)
 FONTD   = $A400                 ; strip font (build/data/FONT, *SRLOADed at boot): glyph rows
-FONTW   = FONTD + 800           ;   and widths (tools/font.py: 100 characters)
+FONTW   = FONTD + 752           ;   and widths (tools/font.py: 94 characters)
 FONTBANK = 5
-; picture cache (tools/bbc_assets.py, filled by HAL_ROOMREADY): bank 5 &BC00-&BFFF
+; picture cache (tools/bbc_assets.py, filled by HAL_ROOMREADY): bank 5 &BF98-&BFFF
 ; (CBASE, SHREDI, CHDR, pictures) and bank 4 &B5C2-&BFFF (pictures)
-CBASE   = $BC00                 ; per cycle slot: cache image of its picture 0;
+CBASE   = $BF98                 ; per cycle slot: cache image of its picture 0;
 ANBASE  = CBASE+14              ;   then the room's enemy picture 0
-SHREDI  = $BC10                 ; per x & 7: cache image of the shredded glider ($FF none)
-CHDR    = $BC18                 ; per cache image: W, bank, address (desc, then bytes)
+SHREDI  = $BFA8                 ; per x & 7: cache image of the shredded glider ($FF none)
+CHDR    = $BFB0                 ; per cache image: W, bank, address (desc, then bytes)
 CACHEBANK = 5
 ; burning glider (build/bbc/BURN, 32 images): loaded into shadow RAM at BURNHDR at boot;
 ; the one being drawn is copied to BURNBUF (bank 5, after the strip image)
@@ -57,6 +59,79 @@ OSWORD  = $FFF1
 OSCLI   = $FFF7
 OSFILE  = $FFDD
 EVNTV   = $0220
+; SOUND n: a sound effect (the Mac's DoTheSound(n)); changes A
+
+.include "sound_ids.inc"
+.macro SOUND n
+        lda #.ident(.sprintf("SNDID_%d", n))
+        sta SNDNEW
+.endmacro
+; SOUNDFREE n: SOUND n unless a sound is asked for already in this update (keeps C)
+.macro SOUNDFREE n
+        lda SNDNEW
+        bne *+6                 ; (SOUND is 4 bytes)
+        SOUND n
+.endmacro
+; BACKGROUND (core rooms.s): the background is unpacked a half at a time (io.s HAL_BGDEC)
+.macro BGFIRST
+        lda #0
+        jsr HAL_BGDEC
+.endmacro
+.macro BGSWITCH
+        dec BGBLKS              ; (set to the split block + 1 by the first half)
+        bne :+
+        lda #1
+        jsr HAL_BGDEC
+:
+.endmacro
+; SOUNDMUSIC: the room's music (the Mac's DoTheMusic) unless the title's switch says effects only / off
+.macro SOUNDMUSIC
+        lda PREF_SOUND
+        bne *+6                 ; (SOUND is 4 bytes)
+        SOUND 29
+.endmacro
+; the windows' lightning (far7.s): HASWIN = the room has a window
+.macro STORMFLAG
+        sta HASWIN
+.endmacro
+.macro STORMSTART
+        FARCALL STORMINIT
+.endmacro
+.macro STORMTICK
+        FARCALL STORM
+.endmacro
+; SOUNDBASS: once per update, the Mac's duh-dum (sound 30)
+.macro SOUNDBASS
+        jsr SNDBASS
+.endmacro
+HAS_SOUND = 1
+; SOUNDBYTE n: a table byte for SOUNDY (the engine's id for the Mac's sound n, 0: none)
+.macro SOUNDBYTE n
+.if n = 0
+        .byte 0
+.else
+        .byte .ident(.sprintf("SNDID_%d", n))
+.endif
+.endmacro
+; SOUNDY table: the sound table,Y (SOUNDBYTEs); changes A
+; SOUNDQUIET: wait for the sound to end before a disc access (BBC far7.s QUIET; the C64 needs none)
+.macro SOUNDQUIET
+        FARCALL QUIET
+.endmacro
+.macro SOUNDROOM                 ; (the C64: is the sound window in this room's file)
+.endmacro
+.macro SOUNDY table
+        lda table,y
+        sta SNDNEW
+.endmacro
+SND_SHADOW = $5608              ; the sound engine and scripts: shadow RAM tail (link.cfg SNDM)
+SND_SHADOW_N = $1F8
+; preferences, set by the title program (key and sound screens) and kept here for the game: FARBSS ends
+; at &0AF3, the OS does not use these pages without the serial / cassette; valid when PREF_MAGIC = $A5
+PREF_KEYS  = $0AF8              ; the keys: left, right, energy (battery), band: internal key numbers (INKEY)
+PREF_SOUND = $0AFC              ; 0 sound and music on, 1 off, 2 effects only
+PREF_MAGIC = $0AFF
+PREF_OLDBRK = $0AFD             ; (2 bytes) BRKV before gover.s CHAIN's fault catcher; title.s STARTGAME puts it back
 ROMSEL  = $FE30
 ROMSEL_SH = $F4
 ACCCON  = $FE34

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """C64 assets for source/platform/c64 -> build/c64/:
-  c64_data.inc  clean-room column table (linear RAM, VCOLBANK all 0) and ROW3
+  c64_data.inc  ROW3 (the clean room is no longer a column table: cell rows, platform.inc ROOMBASE)
   SPRITES       hardware sprite data, 64 bytes per sprite (63 used, 24 x 21 hires):
                 glideRct 0-9, four sprites each: black left, black right, white left,
                 white right (the Mac draws the glider through its mask: black and
@@ -19,7 +19,7 @@ import make_data as md  # noqa: E402
 import render_room as rr  # noqa: E402
 
 OUT = os.path.join(md.ROOT, "build", "c64")
-ROOMBASE = 0x3102                # zero guard $3100-$3101, 64 x 344 = 22,016 bytes -> $3102-$8701
+ROOMBASE = 0x3100                # the clean room in cell rows (platform.inc CLEAN_ROWS): 43 x 64 x 8 = 22,016 bytes -> $3100-$86FF
 
 
 def sprite_pair(bits):
@@ -77,6 +77,7 @@ def room_file(pair, slot, sheet, masks):
         win += bytes(cbase) + bytes(shredi) + bytes(chdr) + bytes(pics)
         struct.pack_into("<H", win, cyc_at - WIN0 + 1, LOADBUF + tab_at)       # the cycle block's picture tables
     assert WIN0 + len(win) <= WIN1, f"play-time data {len(win)} bytes, the window holds {WIN1 - WIN0}"
+    assert mirror or WIN0 + len(win) <= MARKWIN_OFF, f"play-time data {len(win)} bytes run into the vent markers' code"
     assert not has_enemies(rec) or WIN0 + len(win) <= ANWIN_OFF, f"room with enemies: {len(win)} bytes of data run into the code"
     out = bytearray(WIN1)
     out[:256] = rec
@@ -102,6 +103,8 @@ def room_file(pair, slot, sheet, masks):
 ANWIN_OFF = 0x1000                                       # the enemies' code in a room file: $9800 (platform.inc ANWIN)
 # a room with a mirror uses that part of the window for the reflection (platform.inc MIRCACHE, MIRCOLM, MIRWIN)
 MIRCACHE_OFF, MIRCOLM_OFF, MIRWIN_OFF = 0x0960, 0x1220, 0x1270
+SNDWIN_OFF = 0x1580                                      # the sound engine and scripts (platform.inc SNDWIN $9D80)
+MARKWIN_OFF = 0x1400                                     # the vent markers' code (platform.inc MARKWIN), not in a mirror room
 
 
 def has_enemies(rec):
@@ -133,12 +136,24 @@ def add_code(data):
     out = bytearray(data)
     if has_enemies(data):
         code = open(os.path.join(OUT, "ANWIN.bin"), "rb").read()
-        assert ANWIN_OFF + len(code) <= WIN1, f"enemy code {len(code)} bytes"
+        assert ANWIN_OFF + len(code) <= MARKWIN_OFF, f"enemy code {len(code)} bytes run into the marker code"
         out[ANWIN_OFF:ANWIN_OFF + len(code)] = code
     if has_mirror(data):
         code = open(os.path.join(OUT, "MIRWIN.bin"), "rb").read()
         assert MIRWIN_OFF + len(code) <= WIN1, f"mirror code {len(code)} bytes"
         out[MIRWIN_OFF:MIRWIN_OFF + len(code)] = code
+        sig = code[SNDWIN_OFF - MIRWIN_OFF]                  # (sound.s SNDROOM: this byte must not be its signature)
+        assert sig != open(os.path.join(OUT, "SNDWIN.bin"), "rb").read()[0], "mirror code byte = the sound signature"
+    else:
+        if data[0] != 0xFF:
+            code = open(os.path.join(OUT, "MARKWIN.bin"), "rb").read()
+            assert MARKWIN_OFF + len(code) <= SNDWIN_OFF, f"marker code {len(code)} bytes run into the sound window"
+            out[MARKWIN_OFF:MARKWIN_OFF + len(code)] = code
+        code = open(os.path.join(OUT, "SNDWIN.bin"), "rb").read()     # the sound engine + scripts (sound.s)
+        assert SNDWIN_OFF + len(code) <= WIN1, "sound window"
+        assert not any(out[SNDWIN_OFF:SNDWIN_OFF + len(code)]), "the sound window is not free in this room file"
+        out += bytes(max(0, SNDWIN_OFF - len(out)))
+        out[SNDWIN_OFF:SNDWIN_OFF + len(code)] = code
     code = open(os.path.join(OUT, "BUILDWIN.bin"), "rb").read()
     assert len(data) <= BUILD_OFF, f"room file {len(data)} bytes runs into the build code"
     assert BUILD_OFF + len(code) <= 0x4000 - 0x0800 + 0x0800 and BUILD_OFF + len(code) <= 0x3800, "build code"
@@ -241,10 +256,6 @@ def main():
         for i in range(0, len(vals), 16):
             L.append("        .byte " + ",".join(f"${v & 0xFF:02X}" for v in vals[i:i + 16]))
 
-    vc = [ROOMBASE + c * md.LINES for c in range(64)]
-    table("VCOLLO", [a & 0xFF for a in vc])
-    table("VCOLHI", [a >> 8 for a in vc])
-    table("VCOLBANK", [0] * 64)
     table("ROW3", [(j // 3) & 7 for j in range(64)])     # sprite byte -> fade pattern row
     L.append(f"SPR_SHADOW = {len(md.GLIDE)}         ; block of the shadow sprites")
     L.append(".code")

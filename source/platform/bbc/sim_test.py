@@ -30,6 +30,7 @@ import make_data as md  # noqa: E402
 import render_room as rr  # noqa: E402
 import font  # noqa: E402
 import cycle_ref  # noqa: E402
+import marks_model  # noqa: E402
 
 FLOORY = 325
 
@@ -55,6 +56,10 @@ class Master:
         self.banks = {n: bytearray(0x4000) for n in range(16)}
         d = open(os.path.join(B, "bbc", "SPR6"), "rb").read()
         self.banks[6][:len(d)] = d
+        d = open(os.path.join(B, "bbc", "SND6"), "rb").read()  # !BOOT: *SRLOAD SND6 BF50 6
+        self.banks[6][0x3F50:0x3F50 + len(d)] = d
+        d = open(os.path.join(B, "bbc", "FAR7"), "rb").read()  # !BOOT: *SRLOAD FAR7 8000 7
+        self.banks[7][:len(d)] = d
         d = open(os.path.join(B, "bbc", "DEC7"), "rb").read()  # !BOOT: *SRLOAD DEC7 BED0 7
         self.banks[7][0x3ED0:0x3ED0 + len(d)] = d
         d = open(os.path.join(B, "bbc", "B5"), "rb").read()  # !BOOT: *SRLOAD B5 A400 5
@@ -73,6 +78,9 @@ class Master:
         t[0xFFDD] = self.osfile
         self.keys = set()
         self.loads = []
+        self.sn = []
+        self.ula = []
+        self.sn_data = 0
 
     def page(self, n):
         m = self.c.m
@@ -91,6 +99,12 @@ class Master:
             self.sel = v
         elif a == 0xFE01:
             self.crtc[self.sel] = v
+        elif a == 0xFE4F:                               # the sound chip's data lines (system VIA port A) ...
+            self.sn_data = v
+        elif a == 0xFE40 and v == 0:                    # ... taken when the latch bit /WE goes low
+            self.sn.append(self.sn_data)
+        elif a == 0xFE21:
+            self.ula.append(v)
         elif a == 0xFE34:
             x = (v >> 2) & 1
             self.d = v & 1
@@ -116,14 +130,17 @@ class Master:
     def oscli(self, c):
         p = c.x | (c.y << 8)
         s = bytes(c.m[p:p + 40]).split(b"\r")[0].decode()
-        mo = re.match(r"SRLOAD :\d\.(\S+) 8000 (\d)$", s)
+        mo = re.match(r"SRLOAD :\d\.(\S+) ([0-9A-F]{4}) (\d)$", s)
         assert mo, s
-        d = open(os.path.join(B, "data", mo.group(1)), "rb").read()
-        bank = int(mo.group(2))
+        name = mo.group(1)
+        packed = os.path.join(B, "bbc", "disc", name)
+        d = open(packed if os.path.exists(packed) else os.path.join(B, "data", name), "rb").read()
+        off = int(mo.group(2), 16) - 0x8000
+        bank = int(mo.group(3))
         if self.rom == bank:
-            self.c.m[0x8000:0x8000 + len(d)] = d
-        self.banks[bank][:len(d)] = d
-        self.loads.append(mo.group(1))
+            self.c.m[0x8000 + off:0x8000 + off + len(d)] = d
+        self.banks[bank][off:off + len(d)] = d
+        self.loads.append(name)
 
     def osfile(self, c):
         blk = c.x | (c.y << 8)
@@ -159,12 +176,18 @@ class Master:
         c = self.c
         start = c.cycles
         wait = self.L["LOADWAIT"]
+        fadewait = self.L["FADEWAIT"]
+        quiet = self.L["QUIET"]
         while True:
             c.step()
             if c.pc == addr:
                 return c.cycles - start
             if c.pc == wait and c.m[self.L["PENDING"]]:
                 self.flip()
+            if c.pc == quiet:                       # (no vsyncs here: the sound has ended)
+                c.m[self.L["SNDNEW"]] = c.m[self.L["SNDCUR"]] = 0
+            if c.pc == fadewait:                    # (the fades wait for vsyncs)
+                c.m[self.L["TICKS"]] = (c.m[self.L["TICKS"]] + 1) & 0xFF
             if c.cycles - start > limit:
                 raise RuntimeError("runaway at $%04X" % c.pc)
 
@@ -235,6 +258,7 @@ def model(sim, art, room):
 
     gx, gy = sim.w("GX"), sim.w("GY")
     mode, ph, src = sim.b("MODE"), sim.b("PHASE"), sim.b("SRCNUM")
+    marks_model.apply(v, marks_model.events(sim), sim.b("CAMX"), sim.b("CAMY"), 32, room=True)   # (under the rest)
     if sim.b("MIRROR") and src < 10:
         # the reflection: glideRct[srcNum] 16 left / 32 up, inside the mirror rectangle (whole
         # byte columns only: the port draws byte columns)
@@ -335,7 +359,9 @@ def pickup_test(sim, h, art, n=1, amount=500):
     for name, v in (("GX", gx), ("GY", gy)):
         m[L[name]], m[L[name] + 1] = v & 0xFF, (v >> 8) & 0xFF
     m[L["MODE"]] = 0
+    m[L["SNDNEW"]] = 0
     frame(sim)
+    sound = sim.b("SNDNEW")
     supp = sum(sim.b("SUPP", i) << (8 * i) for i in range(3))
     room = dict(h["rooms"][n - 1])
     room["objects"] = [dict(o, amount=0) if i == 4 else o for i, o in enumerate(room["objects"])]
@@ -343,6 +369,8 @@ def pickup_test(sim, h, art, n=1, amount=500):
     errs = []
     if supp != amount:
         errs.append(f"suppScore {supp}, want {amount}")
+    if sound != snd_ids()[5]:
+        errs.append(f"sound {sound}, want the alarm clock's")
     if not sim.b("COLLECTED", 2 * n - 2) & 0x10:
         errs.append("COLLECTED bit not set")
     if (sim.room_copy() != want).any():
@@ -369,6 +397,223 @@ def pickup_test(sim, h, art, n=1, amount=500):
     if sum(sim.b("SUPP", i) << (8 * i) for i in range(3)) != amount:
         errs.append("clock awarded twice")
     print(f"pickup room {n}:", "PASS" if not errs else "FAIL: " + "; ".join(errs))
+    return 1 if errs else 0
+
+
+class SN76489:
+    """what the chip makes of the bytes written to it: tone 0 and the noise channel"""
+    def __init__(self):
+        self.period, self.att, self.nctl, self.natt = 0, 15, 0, 15
+        self.p2, self.a2 = 0, 15
+        self.reg = None
+
+    def write(self, b):
+        if b & 0x80:
+            self.reg, lo = (b >> 4) & 7, b & 15
+            if self.reg == 0:
+                self.period = (self.period & 0x3F0) | lo
+            elif self.reg == 1:
+                self.att = lo
+            elif self.reg == 4:
+                self.p2 = (self.p2 & 0x3F0) | lo
+            elif self.reg == 5:
+                self.a2 = lo
+            elif self.reg == 6:
+                self.nctl = lo & 7
+            elif self.reg == 7:
+                self.natt = lo
+        elif self.reg == 0:
+            self.period = (self.period & 15) | ((b & 63) << 4)
+        elif self.reg == 1:
+            self.att = b & 15
+        elif self.reg == 4:
+            self.p2 = (self.p2 & 15) | ((b & 63) << 4)
+        elif self.reg == 7:
+            self.natt = b & 15
+
+
+def snd_ids():
+    ids = {}
+    for line in open(os.path.join(B, "bbc", "sound_ids.inc")):
+        if line.startswith("SNDID_"):
+            k, _, v = line.partition("=")
+            ids[int(k[6:])] = int(v)
+    return ids
+
+
+def evt(sim, a=4):
+    """one vsync event: the OS calls EVNTV with A = 4 (EVT may change nothing but A / flags)"""
+    c = sim.c
+    c.a, c.x, c.y = a, 0x55, 0x66
+    rom = sim.rom
+    sim.call(sim.L["EVT"])
+    assert (c.x, c.y) == (0x55, 0x66), "EVT changed X / Y"
+    assert sim.rom == rom, "EVT left another bank paged"
+
+
+def sound_test(sim):
+    """every sound's frames (tools/sound_synth.analyse) as the chip gets them from SNDTICK, one a vsync, plus the
+    start-up copy in the shadow RAM tail, the request rules and the pickup / event hooks"""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import sound_extract
+    import sound_pack
+    import sound_synth
+    L, m = sim.L, sim.c.m
+    errs = []
+    snd = open(os.path.join(B, "bbc", "SND"), "rb").read()
+    if bytes(sim.shadow[0x2608:0x2608 + len(snd)]) != snd:
+        errs.append("SND is not in the shadow RAM tail")
+    ids = snd_ids()
+    got = sound_extract.load()
+    for n in sound_pack.ORDER[:-1]:
+        name, rate, pcm = got[1000 + n]
+        frames = sound_synth.analyse(pcm, rate)
+        while frames and frames[-1][1] == 15 and frames[-1][3] == 15:
+            frames.pop()
+        while m[L["SNDCUR"]]:                           # the last one has finished
+            evt(sim)
+        sim.sn.clear()
+        chip = SN76489()
+        m[L["SNDNEW"]] = ids[n]
+        prevbass = False
+        for k, (p, ta, nr, na) in enumerate(frames + [(0, 15, 0, 15)]):
+            evt(sim)
+            nreset = any(b & 0xF0 == 0xE0 for b in sim.sn)
+            for b in sim.sn:
+                chip.write(b)
+            sim.sn.clear()
+            if ta < 15:
+                ok = chip.period == p and chip.att == ta and chip.natt == 15
+            elif na < 15 and nr == 3:                   # bass: periodic noise from tone 2, the register not reset
+                ok = (chip.natt == na and chip.nctl == 3 and chip.p2 == p and chip.a2 == 15 and chip.att == 15
+                      and not (prevbass and nreset))
+            elif na < 15:
+                ok = (chip.natt == na and chip.nctl == 7 and chip.p2 == sound_synth.NZPER[nr] and chip.a2 == 15
+                      and chip.att == 15)
+            else:
+                ok = chip.att == 15 and chip.natt == 15
+            if not ok:
+                errs.append(f"sound {n} ({name}) frame {k}: chip {chip.period} {chip.att} {chip.nctl} {chip.natt}, "
+                            f"want {p} {ta} {nr} {na}")
+                break
+            prevbass = na < 15 and nr == 3
+        else:
+            if m[L["SNDCUR"]]:
+                errs.append(f"sound {n}: still playing after its {len(frames)} frames")
+    # requests: the same sound goes on, a click does not cut a sound off, another sound does
+    while m[L["SNDCUR"]]:
+        evt(sim)
+    m[L["SNDNEW"]] = ids[1]
+    evt(sim)
+    evt(sim)
+    pos = (m[L["SNDPTR"]], m[L["SNDPTR"] + 1])
+    for want_cur, req in ((ids[1], ids[1]), (ids[1], ids[18]), (ids[1], ids[26]), (ids[5], ids[5])):
+        m[L["SNDNEW"]] = req
+        evt(sim)
+        if m[L["SNDCUR"]] != want_cur and not (want_cur == ids[5] and m[L["SNDCUR"]] == ids[5]):
+            errs.append(f"request {req} while {want_cur} plays: now {m[L['SNDCUR']]}")
+    if m[L["SNDCUR"]] != ids[5]:
+        errs.append("a request for another sound does not start it")
+    sim.sn.clear()
+    m[L["SNDNEW"]] = ids[sound_pack.STOP]                # the room load: silence
+    evt(sim)
+    evt(sim)
+    chip = SN76489()
+    for b in sim.sn:
+        chip.write(b)
+    if m[L["SNDCUR"]] or chip.att != 15 or chip.natt != 15:
+        errs.append("the stop request does not silence the chip")
+    # the duh-dum: every (256 - loops) div 8 + 14 updates, 14 at the quickest
+    rom = sim.rom
+    sim.page(5)
+    for loops, want in ((0, 46), (8, 45), (128, 30), (250, 14 + 0), (256, 14), (1000, 14)):
+        m[L["LOOPS"]], m[L["LOOPS"] + 1] = loops & 255, loops >> 8
+        m[L["SNDBASSN"]] = 0
+        n = 0
+        while True:
+            m[L["SNDNEW"]] = 0
+            sim.call(L["SNDBASS"])
+            n += 1
+            if m[L["SNDNEW"]] or n > 100:
+                break
+        if n != want:
+            errs.append(f"duh-dum at loops {loops}: every {n}, want {want}")
+    sim.page(rom)
+    print("sound:", "PASS" if not errs else "FAIL: " + "; ".join(errs[:6]))
+    return 1 if errs else 0
+
+
+def keys_test(sim):
+    """the four control keys come from PREF_KEYS (the title's Controls screen): left, right, energy, band"""
+    L, m = sim.L, sim.c.m
+    errs = []
+    for keys in ((0x61, 0x42, 0x49, 0x62), (0x41, 0x51, 0x32, 0x43)):
+        m[0x0AF8:0x0AFC] = bytes(keys)
+        for i, bit in enumerate((1, 2, 4, 8)):
+            sim.keys = {keys[i]}
+            m[L["KEYS_NOW"]] = 0xFF
+            sim.call(L["KEYS"])
+            if m[L["KEYS_NOW"]] != bit:
+                errs.append(f"keys {[hex(k) for k in keys]}: key {i} gave {m[L['KEYS_NOW']]}, want {bit}")
+    sim.keys = set()
+    m[0x0AF8:0x0AFC] = bytes((0x61, 0x42, 0x49, 0x62))
+    print("keys:", "PASS" if not errs else "FAIL: " + "; ".join(errs[:4]))
+    return 1 if errs else 0
+
+
+def storm_test(sim):
+    """a room with a window (The House room 5): HASWIN, the first flash scheduled 120-240 ticks on; then four updates:
+    paper / ink swapped, as before, swapped, as before + the thunder; a room without a window: nothing"""
+    L, m = sim.L, sim.c.m
+    errs = []
+    ids = snd_ids()
+    swapped = [0x07 + 0x10 * i for i in range(8)] + [0x80 + 0x10 * i for i in range(8)]
+    normal = [0x10 * i for i in range(8)] + [0x87 + 0x10 * i for i in range(8)]
+    rom = sim.rom
+    for room, win in ((1, 0), (5, 1)):
+        m[L["ROOM"]] = room
+        m[L["GTICK"]] = m[L["GTICK"] + 1] = 0
+        sim.call(L["BUILDROOM"])
+        if m[L["HASWIN"]] != win:
+            errs.append(f"room {room}: HASWIN {m[L['HASWIN']]}")
+        m[L["ROOMON"]] = 1
+        sim.ula.clear()
+        m[L["SNDNEW"]] = 0
+        if win:
+            sim.page(7)
+            m[L["CURBANK"]] = 7
+            stwt = m[L["STWT"]] | m[L["STWT"] + 1] << 8
+            if not 120 <= stwt <= 240:
+                errs.append(f"first flash at tick {stwt}")
+            m[L["GTICK"]], m[L["GTICK"] + 1] = stwt & 255, stwt >> 8         # not yet (> only)
+            sim.call(L["STORM"])
+            if sim.ula:
+                errs.append("a flash at the time itself")
+            m[L["GTICK"]] = (stwt + 1) & 255
+            m[L["GTICK"] + 1] = (stwt + 1) >> 8
+            seq = []
+            for k in range(5):
+                sim.ula.clear()
+                sim.call(L["STORM"])
+                seq.append(list(sim.ula))
+            sim.page(rom)
+            m[L["CURBANK"]] = rom
+            if seq[:4] != [swapped, normal, swapped, normal] or seq[4]:
+                errs.append("flash sequence: " + str([s[:2] for s in seq]))
+            if m[L["SNDNEW"]] != ids[17]:
+                errs.append("no thunder")
+        else:
+            sim.page(7)
+            m[L["CURBANK"]] = 7
+            m[L["GTICK"]] = m[L["GTICK"] + 1] = 255
+            sim.call(L["STORM"])
+            sim.page(rom)
+            m[L["CURBANK"]] = rom
+            if sim.ula:
+                errs.append("a flash in a room without a window")
+    m[L["ROOM"]] = 1
+    sim.call(L["BUILDROOM"])
+    print("storm:", "PASS" if not errs else "FAIL: " + "; ".join(errs[:5]))
     return 1 if errs else 0
 
 
@@ -449,6 +694,51 @@ def mirror_test(sim, art, h):
         if (got != mod).any():
             errs.append(f"glider ({gx}, {gy}): {(got != mod).sum()} px differ")
     print("mirror:", "PASS" if not errs else "FAIL: " + "; ".join(errs))
+    return 1 if errs else 0
+
+
+def marks_test(sim, art, h):
+    """the vent markers (core marks.s, bbcmark.s): the camera parked at the top / middle / bottom of rooms with lifts and
+    blowers, then moved on a few rows so that the old markers have to be erased: the displayed picture must equal
+    the model (markers only for columns whose source is out of the window, under the glider)"""
+    L, m = sim.L, sim.c.m
+    errs, counts = [], []
+    m[L["ROOM"]] = 1
+    sim.call(L["NEWGAME"])
+    sim.keys = set()
+    # (room, glider x, glider y, camera rows to visit)
+    cases = [(1, 90, 60, (0, 1, 2, 0)), (1, 90, 300, (11, 10, 9, 11)), (1, 90, 160, (5, 6, 7, 5)),
+             (19, 100, 300, (11, 10, 11)), (19, 100, 60, (0, 1, 0)), (27, 300, 300, (11, 9, 11)),
+             (27, 300, 60, (0, 2, 0)), (40, 60, 300, (11, 8, 11)), (3, 365, 200, (5, 6, 5)),
+             (3, 365, 60, (0, 3, 0)), (4, 100, 150, (3, 4, 3))]     # (no enemies or cycle objects: the model has none)
+    if os.environ.get("CASES"):                               # (debugging: CASES=5,7 runs just those)
+        cases = [cases[int(i)] for i in os.environ["CASES"].split(",")]
+    for n, gx, gy, tys in cases:
+        m[L["ROOM"]] = n
+        sim.call(L["BUILDROOM"])
+        sim.keys = set()
+        for ty in tys:
+            for _ in range(30 if ty == tys[0] else 6):          # (the first: the camera settles sideways)
+                for name, v in (("GX", gx), ("GY", gy)):
+                    m[L[name]], m[L[name] + 1] = v & 0xFF, (v >> 8) & 0xFF
+                m[L["CAMTY"]] = m[L["CAMY"]] = ty
+                m[L["MODE"]] = 0
+                m[L["SRCNUM"]] = 0
+                frame(sim)
+            vx, vy = sim.b("CAMX"), sim.b("CAMY")
+            got = sim.displayed()
+            want = model(sim, art, sim.room_copy())
+            want[0:8] = strip_model(sim, h)
+            k = sum(last - first + 1 for _, first, last, _ in marks_model.cells(marks_model.events(sim), vx, vy, 32))
+            counts.append(k)
+            d = got != want
+            if d.any():
+                ys, xs = np.nonzero(d)
+                errs.append(f"room {n} glider ({gx}, {gy}) camera ({vx}, {vy}): {d.sum()} px differ, x {xs.min()}-{xs.max()}, y {ys.min()}-{ys.max()}")
+    print("  marker cells per check:", counts)
+    if sum(1 for k in counts if k) < 12 or sum(1 for k in counts if not k) < 3:
+        errs.append(f"too few checks with / without markers: {counts}")
+    print("vent markers:", "PASS" if not errs else "FAIL: " + "; ".join(errs[:5]))
     return 1 if errs else 0
 
 
@@ -563,6 +853,8 @@ def main():
     cam_bad = camera_model.camera_test(sim, 32)
     if os.environ.get("ONLY") == "camera":
         sys.exit(cam_bad)
+    if os.environ.get("ONLY") == "marks":
+        sys.exit(cam_bad + marks_test(sim, art, h))
     # 1. room build
     bad = cam_bad
     for n in rooms:
@@ -585,8 +877,12 @@ def main():
     # 2b. pickup: room 1's clock (object 4, 500 points) with the glider put on it
     bad += pickup_test(sim, h, art)
     bad += pickup_test(sim, h, art, 3, 700)
+    bad += sound_test(sim)
+    bad += keys_test(sim)
+    bad += storm_test(sim)
     bad += pause_test(sim)
     bad += mirror_test(sim, art, h)
+    bad += marks_test(sim, art, h)
     bad += window_test(sim)
 
     # 3. play from room 1, holding X (right)

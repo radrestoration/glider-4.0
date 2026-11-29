@@ -83,6 +83,10 @@ NSTR:   .res 9
 .macro TSPRVARS
 OLDC:   .res 2                  ; each flyer's byte column on the screen ($80: none)
 ANBOTH: .res 1                  ; ANIMN 0 drew both (close together)
+FS_BASE: .res 1                 ; DRAWFAST: the plane over the glider (0: all on clean)
+FS_LN:  .res 1
+FS_I08: .res 1
+FS_XR:  .res 1
 FS_EC:  .res 1
 FS_EI:  .res 1
 FS_COL: .res 1
@@ -100,6 +104,10 @@ GOBLK:  .res 18
 GO_RANK: .res 1
 GO_I:   .res 1
 GO_K:   .res 1
+.ifdef PLATFORM_C64
 SCBUF:  .res SCLEN
+.else
+SCBUF:  .res SCLEN + 8          ; + the preferences (title.s SCPREF)
+.endif
 .endmacro
 .endif

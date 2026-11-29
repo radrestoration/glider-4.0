@@ -1,6 +1,6 @@
 # Glider 4.0 -> BBC Master and C64: port notes
 
-Upstream: softdorothy/Glider4 (MIT). Originals untouched; our work lives in tools/, mockup/,
+Upstream: softdorothy/Glider4 (MIT). Originals untouched; our work lives in tools/,
 source/, Makefile, build/.
 
 ## Source layout (2026-11-20, modelled on ~/retro/ports/undead)
@@ -15,7 +15,7 @@ source/, Makefile, build/.
   core_data.inc).  `tools/bbc_assets.py`, `tools/c64_assets.py`: per-platform sprites and
   address tables -> build/bbc, build/c64.
 - `make help` lists targets: data, bbc, bbc-disk, bbc-test, c64, c64-disk, c64-test,
-  mockup, clean.  Run: ./run-bbc.sh, ./run-c64.sh [--d64].
+  clean.  Run: ./run-bbc.sh, ./run-c64.sh [--d64].
 
 ## C64 prototype (2026-11-21; user: "8 px steps + proportional camera fine for now",
 ## "KERNAL LOAD only for now")
@@ -53,7 +53,7 @@ source/, Makefile, build/.
   steps, newly exposed strips redrawn.
 - Double buffered: main + shadow screen, both at &5800, flipped in the vsync event (25 fps;
   the Mac ran 30 fps, per-frame velocities kept as in the source).
-- Mock-up (mockup/) proved it: 0-3 enemies well inside 25 fps, 6 at the limit.
+- The mock-up (removed 2026-11-29) proved it: 0-3 enemies well inside 25 fps, 6 at the limit.
   User saw it running 2026-11-20: "looks very good, this is going to work"; sprites a
   little flickery (see below).
 
@@ -336,13 +336,10 @@ the vsync event - its handler is in the game's code - and restoring EVNTV) runs 
   to 128 bytes - the block grew past that and a new game kept the old score / state (now a safe
   loop + an assert).  Moved to make room: HAL_REFRESH -> bank 5 (BBC), KEEPITEMS -> the C64's
   high RAM copy, the bank 5 / cache boundary &BB00 -> &BC00.
-- Sound: NOT done.  tools/sound_extract.py reads the PCM out of snd.r (DoTheSound(n) = resource
-  1000 + n, 22,257 Hz, 30 sounds, 0.03-2.8 s); tools/sound_synth.py converts each to SN76489
-  frames (20 ms: one tone channel + noise, 2 dB steps) and writes WAVs of original and conversion
-  to build/sound_preview/ (`make sound-preview`).  663 frames in all (music 141).  Waiting for the
-  user to listen: engine = direct SN76489 writes from the vsync event (the OS handler is
-  already in IRQ context) with per-effect segment scripts; the data + engine need ~1 KB of bank
-  5 (cache boundary moves again, tables to bank 4) - see the plan in the 2026-11-22 chat.
+- Sound: BBC done 2026-11-29 (see "BBC sound" at the end); tools/sound_extract.py reads the PCM out of snd.r (DoTheSound(n) =
+  resource 1000 + n, 22,257 Hz, 30 sounds, 0.03-2.8 s); tools/sound_synth.py converts each to SN76489 frames (20 ms: one tone
+  channel + noise, 2 dB steps) and writes WAVs of original and conversion to build/sound_preview/ (`make sound-preview`).
+  C64 (SID): not started.
 
 ## Soak test and C64 pause (2026-11-22)
 - `make bbc-soak [SEED=n]` (source/platform/bbc/soak_test.py): all 63 rooms of both houses, 120
@@ -530,3 +527,319 @@ four frames) - the beam saw them erased or half drawn.  Now (shared title_spr.s 
   (C64 300 halves; BBC all writes 15,600-36,000 cycles after the vsync).  The sim C64 now has a raster line
   (Machine.raster(): D011 / D012 reads).
 Not done: in-game sprite flicker (user: matters less there).
+
+## C64 vertical camera: the BBC's rule, faster redraw (2026-11-26; user: "the camera in the BBC is good ...
+## simply aim for a faster redraw")
+- Real hardware (user): the jump camera made it unplayable.  Now the C64 uses the BBC's rule and pan again
+  (default), with V cycling CAMVMODE: 0 pan (BBC speed), 1 half-speed pan, 2 jump - to compare on the machine.
+- Redraw: SLICE's column copy is now COPYCOL (lda src,y / sta dst,x, 24 cells unrolled, 8 passes; DPATCH at
+  columns 0 / 32, SPATCH per column): 133,000 -> 124,000 cycles a view.  Measured per column: copy 1,837, source
+  patching 1,032 - the patching needs ~360 bytes unrolled to get cheap; main RAM has ~20 left.  The real limit:
+  ~7,700 bytes at >= 9 cycles each per view, and the clean room's column layout (344 bytes per column, written
+  that way by the shared room build) stops a plain row copy.  A row-major C64 clean room (~80,000 a view) would
+  mean rewriting the C64 room build, objects, mirror, item removal.
+- So a pan still shows as jumps of ~5 cells; VIEWMGR now aims each redraw at where the pan will be when it is
+  shown (CAMY moved towards CAMTY by LEADV: 5 / 2 / 0 cells), so the jumps come on time, not ~4 updates late:
+  sim, a fall from the ceiling: view 0 -> 6 -> 7 -> 11, then 11 -> 17 -> 18; the glider stays at screen lines
+  57-123 throughout.
+- Tests: camera_test (C64 now the pan, as the BBC), c64-test, c64-ovl-test PASS.
+
+## C64: glider vanished after every pickup (2026-11-27; user: "in the C64 version only, collecting items also
+## results in you dying")
+HAL_REFRESH (core REMOVEITEM after a pickup; grease spills) set VIEWX of both buffers to $FF to force a
+redraw - and SPRPOS turns every sprite off while the shown buffer's VIEWX is $FF, so the glider disappeared
+until the redraw was shown.  Now the views stay known and a per-buffer STALEB flag says "picture out of
+date": VIEWMGR redraws a stale shown view and never flips back to a stale hidden one; a redraw under way
+starts again from column 0.  HAL_REFRESH moved to FARCODE2 (main RAM: 17 bytes left).  The sim's pickup
+test now checks the glider's sprites stay on for 20 updates and the redrawn view has no item
+(`ONLY=pickup make c64-test`); it fails with the old code.  A sweep of every pickup in rooms 1-40 found no
+crash caused by the pickup itself (every crash also happened with the item disabled).
+
+## Vent markers (2026-11-27; user: "drawing a shadow to show where the vents are when we are looking at the top of the room")
+A lift (event kind 2: floor vents, steam) is an updraft column from y 44 to the floor (325) in nearly every room of
+The House (a few start lower), 16 px wide; a blower (kind 3) a downdraft from the ceiling (y 24) down to some line.
+When the window shows part of such a column but not its source, a row of arrows is drawn at that edge: up arrows on
+the window's bottom cell row for a lift (its bottom is below the window, its top not), down arrows on the first room
+row below the strip for a blower.  6 lines of the 8 line cell (lift: lines 2-7, blower: 0-5), $00 $18 $3C $66 $C3 $00
+(and mirrored): white above and below so it reads on any background.  Nothing is stored per room: core marks.s
+(MARKS) scans the room's events (RECORD) in cell units, MK_VX / MK_VY = the window's first column / row, and calls the
+platform's HAL_MARKSPAN (row, MK_C .. MK_LAST, MK_K) per run of cells.  tools/marks_model.py is the model both
+simulators' pixel tests use (it also says which cells).
+- C64 (markhal.s): the code is a window of the room file at $9C00 (330 bytes, platform.inc MARKWIN, link.cfg
+  MARKMEM), in every room except the three with a mirror (4, 17, 30: mirror.s fills their window; `OB_MARK` checks
+  MIRROR).  objects.s OB_MARK runs after OB_DRAW: into the shown bitmap every update, into a fresh bitmap when its view
+  is done - the cells are simply stamped again, nothing is erased (a new view is drawn from the clean room).  Markers
+  are over the software objects, under the glider's hardware sprites.  Resident cost: 15 bytes of IOCODE.
+- BBC (bbcmark.s, bank 5): MARKENTRY (from the start of DRAWALL, so markers are under objects / shadow / glider) reads
+  CAMX / CAMY; each run is an erase list entry with the synthetic image $F0 + width (RESTORE builds its DESC: width
+  columns of 6 lines from SY0), so the next update puts the clean room back before the screen ring scrolls.  A full
+  erase list (EL_MAX 20) drops the marker, never an object.  The code needed ~345 bytes of bank 5, which was full
+  (12 bytes free): the picture cache boundary moved &BC00 -> &BD80 (platform.inc CBASE / SHREDI / CHDR, bbc_assets.py,
+  link.cfg B5 size; moved again, to &BE80, by the HLINE2 fix below); both houses' biggest room sets still fit (tool
+  asserts).  NOTE for the sound plan: bank 5 has ~190 bytes free, its cache pictures ~170 bytes (bank 4 holds 2,622).
+- Tests: `ONLY=marks make c64-test` / `bbc-test`: the camera parked at the top / middle / bottom of rooms with lifts and
+  blowers (the BBC also moves it on a few rows so old markers must be erased), pixel-exact; the other pixel tests have
+  the markers in their models.  A pitfall found on the way: the BBC test reset MODE just before comparing, which made
+  a glider overlapping a blower look wrong - not a marker bug.
+- Not done: a height cue when the floor / ceiling is out of view (the shadow is off screen then); mirror rooms on the C64.
+- Side effect: every C64 room file carries the 330-byte marker code (about one more disc block each once packed), so
+  the .d64 (1541 timing disc) now holds rooms 1-36 (646 of 664 blocks) instead of 1-40; the .d81 has everything.
+
+## BBC: HLINE2 ran from bank 5 (2026-11-27, found by `make bbc-soak`)
+The grease spill line (core rooms.s HLINE2) pages the room's clean-room bank to write into it, so it has to run from main
+RAM - its comment and HAL_REFRESH's say so - but its `.code` had gone missing and it was linked into FARCODE (bank 5).
+With the room bank paged, the next instruction came from bank 4/6/7 data: a spill line in the left half of a room
+(x < 320; the cycle test's room 13 happened to have it in bank 5's columns) crashed the BBC.  Reproduced on a build
+without any of today's changes (the soak failed there too, from room 28).  Fix: `.code` before HLINE2 (+ XCOL / RMASK /
+LMASK, 138 bytes of main RAM), and to pay for it FARCODE2 (249 bytes: HOUSESTATE, FIREBAND, HANDLEBAND - all already
+called through FARCALL) links into bank 5 after FARCODE3; cache boundary &BD80 -> &BE80.  Main RAM free: 58 bytes.
+Soak test PASS (63 rooms), bbc-test PASS.
+
+## C64 clean room in cell rows (2026-11-27; user: "do the column major C64 work" - taken as the row-major layout below)
+The C64's clean room is no longer 64 columns of 344 bytes but the bitmap's own layout: cell (row r, column c) = its 8
+lines at ROOMBASE ($3100) + r * 512 + c * 8, 43 rows of 64 cells (platform.inc CLEAN_ROWS).  A window row of the view
+is then 320 contiguous bytes in the clean room AND the bitmap: SLICE copies one window row (24 slices, was 40 column
+slices) with COPYROW (8 unrolled lda / sta abs,x, operands patched per row: low bytes + 0..7, high bytes; 256 + 64
+bytes).  No per-column source / destination patching any more.
+- Measured (sim, cycles per full view): 124,000 -> 93,000-97,000 (-24%); a slice is ~3,900 (was ~2,900), so the
+  main loop's slice granularity is about the same.  The 8-way unrolled copy is 11 cycles a byte; the rest is the
+  operand patches (~500 a row) and abs,x page crossings.  View lag in the flight test: 46 updates at 0 (was 17).
+- The BBC keeps its columns: core rooms.s / pickups.s have `.ifdef CLEAN_ROWS` variants of every routine that
+  addressed the room by column (BACKGROUND's cell write, FILLBLACK, OVERLAY_R, ITEMS_R, HLINE2, REMOVEITEM).  clean.s:
+  CELLP (X = column, A:Y = line -> DP = the cell, A = line in it; keeps X, Y), PUTCOL (SH bytes at SRC -> a column from
+  line Y16, crossing cells), GETCLEAN.  OVERLAY_R's column delta decoding (each byte XOR the one two lines up) is
+  unchanged: a run is decoded in RUNBUF ($C800, BGROWS: free then) behind the 2 final bytes above it (OVL_START reads
+  them from the room, 0 above line 0), then PUTCOL writes it.  No zero guard needed any more.
+- Readers: objects.s OB_COL and mirror.s MCOL1 read the clean room per cell with Y (the line in the cell, as the
+  destination), the patched source operand + 512 for each next cell (keep / data stay on X).
+- Costs / gains: room build +0.25 s of 6502 time (2.30 -> 2.55 s in the sim; OVERLAY writes through PUTCOL).  Main RAM
+  free 17 -> 149 bytes (the column copy, its patchers and the guard went); IOCODE 1 byte short at first, the dead `inx`
+  in the restore loops paid for it (0 free there now); MIRWIN 23 bytes free.
+- Tests: room build of all 40 rooms pixel-exact (sim room_copy reads the cell rows), new `hline_test` (HLINE2 spans in
+  one cell, across a cell row's end, clipped, in the last cells: `ONLY=hline`), pickups (REMOVEITEM / PUTCOL), mirror,
+  markers, objects, flight pixel check, overlay test; BBC suite unchanged and passing.
+- Found on the way: OVL_START set DP before calling CELLP, which uses DP as scratch / output (decoded runs landed in the
+  clean room and the build crashed in the boot) - it sets DP last now.
+
+### C64 mirror rooms have no vent markers: why, and what was tried (2026-11-28)
+- The marker code is 340 bytes.  A mirror room's window ($8D80-$9FFF) holds data + MIRCACHE (2240) + MIRCOLM (80) + mirror.s (1401):
+  room 30 has 20 + 23 bytes free, rooms 4 / 17 have more data room but the code's address must be the same in every room.
+- Resident at $C6A2-$C7FF does NOT work: packed room / BG files are loaded so that they END at $C800 (PACKEND), every build overwrites it.
+  Nothing else persistent is free (main RAM 149, HIRAM $CF95-$CFFF 107, cassette buffer 10).
+- Room build CPU time (sim, NTSC): ~2.9-3.2 s, ~50% LZSA2 (BG + group file), BG_SC 0.36 s, CELLP/PUTCOL ~0.4 s; real-hardware disk time comes on top.
+
+### Taking an item no longer redraws the view; room-change fade; strip shows "Room n" on the C64 (2026-11-28)
+- C64 HAL_REFRESH (main.s) now copies the changed cells (CC_COL/SW, Y16/SH) from the clean room into both bitmaps at once, where
+  their view shows them, instead of marking both pictures stale (2 x ~95,000 cycles of redraw: "collecting the clocks takes some
+  time" on hardware).  STALEB is gone.  Test: pickup_test checks the shown picture right after the pickup.
+- Room change fade (user: "do the fade on both versions"):
+  - C64: HAL_LOADING fades the screen colours (FADEC: ink black -> dark grey -> grey -> light grey -> white on white paper, 3 frames a
+    step, FILLSCR rewrites both screens' colour bytes), sprites stay until the display goes off.  HAL_ROOMREADY leaves the screens
+    white; LOOP calls FADEIN when the first view is shown (sprites off meanwhile).  ROOMON: a room is on the screen (OVLCALL clears it:
+    no fade-out of an overlay screen).  Test: fade_test.
+  - BBC: MODE 4 has no greys, so the ink walks up blue / magenta / cyan / white by brightness (palette entries 8-15, bbcmark.s
+    FADEOUT in HAL_LOADING, FADEIN in LOOP after the first frame of the new room is shown); 3 vsyncs a step.
+  - The sim's call() runs BUILDROOM / NEWGAME with interrupts on (the fades wait for frames); BBC sim lets a vsync pass at FADEWAIT.
+- C64 strip: the prototype's build time (STRIP_NOROOM, SHOWTIME, DIV10, the CIA2 stopwatch) was removed to make room; it shows
+  "Room n" like the BBC.
+
+## BBC sound (2026-11-29, user: "the sound is good, let's do the BBC version")
+- Engine: source/platform/bbc/sound.s.  The core asks with `SOUND n` (platform.inc: `lda #id / sta SNDNEW`, 4 bytes a site; the
+  C64's macro is empty), the vsync event (main.s EVT) pages bank 5 and calls SNDTICK, which starts the sound and writes one frame
+  to the SN76489 straight from the interrupt (VIA port A data lines, port B latch bit 0 = /WE: $00 then $08).  A request while a
+  sound plays: the same sound goes on, the clicks / ticks (Mac 18, 21, 26 = engine ids 1-3) are dropped, anything else cuts the old
+  one off.  The noise control is only written when the rate changes (a write resets the chip's shift register = 50 Hz buzz).
+  The data direction register of port A is left at $FF (the OS keyboard scan sets its own).  NOT TESTED on hardware / b-em.
+- Scripts: tools/sound_pack.py (frames from sound_synth.analyse): tone token (new period 2 bytes / same period 1), noise 1 byte,
+  silence run, "same frame again n times", end.  25 sounds (1-26 except 17 Thunder: the windows' lightning is not drawn on the
+  BBC; 27 / 28 keystroke / carriage return and 29 / 30 music not in).  Two homes, a sound whole in one: shadow RAM tail
+  $5610-$57FF (496 bytes, file SND, loaded at start-up: LOADSND copies it through SNDPUT, a 21-byte routine put at $07E0 - with
+  ACCCON X set the CPU fetches $3000-$7FFF from the shadow RAM, so the INIT code at $5610 cannot do the writing itself) and bank 5
+  after the engine (SNDDATA, 87 bytes + the 50 byte table SNDTAB).  The engine reads the shadow part with X set (RDB).  Ids come
+  from build/bbc/sound_ids.inc (SNDID_n).
+- Memory made for it: picture cache tables in bank 5 moved up (CBASE $BF98, SHREDI $BFA8, CHDR $BFB0, CACHE_MAX 48 -> 20: the most a
+  room needs is 4 + 16; no pictures in bank 5 any more, the biggest set, 2,522 bytes, fits bank 4's 2,622); the strip font lost the
+  five glyphs { | } ~ DEL (no room name uses them; icons are now characters 123-125, FONTW = FONTD + 752, 94 characters) - this is
+  the shared FONT, so the C64 and title program changed too.  Free now: main RAM 2 bytes, bank 5 16 bytes (below the tables).
+- Hooks (Mac DoTheSound -> core): 1 crash / bite / burn timeout (logic.s CRASH, BURNSHRED), 2 beam in (RESETGLIDER), 3 thermostat
+  (E_AIRON), 4 ball (CYMOVE), 5 / 10 / 13 / 9 / 12 clock / paper / bonus / battery / bands (PICKSND table in COLLIDE2), 6 / 19
+  enemies hit by a band (ANSND), 7 drip + fish landing, 8 burn, 11 fire band, 14 grease, 16 transport (E_MOVE), 18 click (power
+  switch, light), 20 shred, 21 score tick (BUMP; game over letters in gover.s), 22 / 23 toast, 24 zap, 25 teapot, 26 energy push.
+  Not hooked: 3 for fans switched (FLIPOBJ also runs at room entry: it would sound then), 15 guitar (E_PLAY is not handled in the
+  core), 17 thunder, 27 / 28 name entry.
+- Differences from the Mac: the Mac's SMS plays up to four sounds at once, the chip one tone + noise (a later request cuts the
+  earlier); shredding starts the sound once per update (the engine ignores it while it plays, so it re-starts when finished); the
+  beam-in sound starts when the glider is set up, not one update later.
+- Found on the way: tools/sound_synth.py's preview rendered the noise 32x too slow (shift register clock 4 MHz / 32 / 512 instead of
+  4 MHz / 512 = 7.8 / 3.9 / 2.0 kHz); the analysis was right, only the preview was wrong - fixed (old previews in
+  build/sound_preview_v1, noisy sounds 1, 6, 11, 15, 22, 23 sound brighter now).
+- Test: sim_test sound_test: every sound's frames through EVT -> SNDTICK as the chip registers (a model of the SN76489), X / Y /
+  bank preserved, the request rules, SND in the shadow tail, the pickup's SNDNEW.
+
+## Chopper bottom left, room-change stutter, mock-up removed (2026-11-29)
+- Copter masks (tools/render_room.py sprite_masks): the neighbouring object's 2-pixel sliver is now cleared per line, not per frame, so
+  frames 0 and 4 (rotor reaching column 0) lost it in their last four lines too.  c64_data.inc now depends on render_room.py (it was stale).
+- Sounds and room loads: a sound playing while the disc loads stutters (staccato).  "Hey!" is now requested after the transport's
+  BUILDROOM, and HAL_LOADING (bbcmark.s FADEOUT) sends SOUND 99 = a script that is just the end token, silencing the chip.
+- mockup/ and build/mockup are gone (Makefile target too); tools/make_mockup.py is now tools/sprite_image.py (only sprite_image()).
+
+## BBC sound, the rest (2026-11-29, user: "free memory for remaining sounds")
+- The engine (SNDRUN, 242 bytes) moved out of bank 5 into the shadow RAM tail, $5608-$57FF (file SND, link.cfg SNDM, filled to 504
+  bytes): with ACCCON X set the CPU fetches $3000-$7FFF from the shadow RAM, so the bank 5 wrapper SNDTICK (FARCODE2) sets X, calls
+  SNDRUN and clears it again.  Running from the shadow RAM the engine may page any ROM bank: RDB reads the scripts from the shadow
+  RAM (< $8000), bank 5 (< $BF50) or the end of bank 6 ($BF50-$BFFF, file SND6, *SRLOADed by !BOOT; 176 bytes that SPR6 does not use)
+  and pages bank 6 back to 5 after every byte.  SNDTAB is in the shadow RAM too.  Layout: SNDCODE, SNDTAB, SNDDS in SNDM; SNDDATA is
+  the first thing in bank 5 after the font (it must stay below $BF50); tools/sound_pack.py splits the scripts between the three
+  (ENGINE constant = its size).  sound_data.inc / sound_ids.inc are Makefile targets now.
+- Result: bank 5 free 22 bytes (was 6), shadow RAM and bank 6 full, main RAM 2 bytes (unchanged).  Disc side 0 has 31 files (the DFS maximum).
+- New sounds: 15 Guitar Strum (core E_PLAY = 14: COLLIDE3, at most every 120 ticks like the Mac), 3 Blower On for every power switch
+  toggle (the Mac: Click for all, Blower On for a fan switched on - FLIPOBJ also runs at room entry, so no kind test), 27 / 28 Keystroke /
+  Carriage Return in the name entry (gover.s), 30 Bass Line = the duh-dum (SNDBASS in FARCODE2, called from LOGICEND through SOUNDBASS:
+  every (256 - loopsThruRoom) div 8 + 14 updates, 14 at the quickest, as G-PlayActive.p 2701).  E_PLAY code is under HAS_SOUND (BBC only).
+- Still not in: 17 Thunder (the closed windows' lightning is not drawn on either port; the closing animation's bolt is silent),
+  29 Music (the Mac plays it at every room entry on its own channel; the chip has one tone channel, it would replace every effect for
+  2.8 s) - the user decides.
+- Test: sound_test also checks SNDBASS's period at loops 0 / 8 / 128 / 250 / 256 / 1000.
+
+## What the BBC lacks vs the original, and what each needs (2026-11-29, user: all but joystick and the height cue)
+- Other houses (the Mac opens any house file): of the 22 house files in Houses/ only The House (+2) builds today.  Raw group overlay (2 rooms,
+  must fit the $3000-$57FF buffer, which stays resident while the file's rooms are played): too big (11.5-14.7 KB) for Combo 1-4, Glass 1-2,
+  Hands-off, House Full of Stuff 1 / Next Door 1-2, Mad 1-2; fits (<= 10,240): House Full of Stuff 2, House of Doom, Rising Sun 1-3, Lumpy's,
+  Usher.  Of those, rooms with 17-25 cycle pictures overflow CACHE_MAX 20 (Doom, Rising Sun, Lumpy's, Usher, Stuff 2), and some BBC group
+  files exceed LOADBUF_MAX.  Disc: DFS allows 31 files a side (both sides full with The House's chain), Rising Sun 1 is 120 rooms (~3 discs).
+  Needs: a bigger cache table, one-room group files or a bigger resident buffer for the big rooms, a disc per house / chain part.
+- Title-side (cheap in resident memory): sound on / off, key remapping (KEYS would become table driven: shorter), About (the Mac's text is a
+  DITL in the resource fork, not in our files).  Preferences need a place the game reads at start-up (SCORES file or a fixed address).
+- In-game (resident memory: bank 5 22 bytes, main RAM 2): closed windows' lightning + Thunder, the band / battery token pop, the room music
+  jingle (161 bytes of script), the Mac's scrolling room transitions (we fade), the 30-tick time bonus pause with its box.  Bank 7 holds the
+  unpacked background (16 KB); decoding rows from the packed file would free ~12 KB there for code, but FARJSR only reaches bank 5.
+
+## Sound on/off and Controls (BBC, 2026-11-29)
+- The title menu has 5 items: Start game, High scores, How to play, Sound (RETURN toggles; "on" / "off" drawn after the label at run
+  time, DRAWSTATE), Controls (CONTROLS: the four actions one after the other: press a key, ESC stops; names from KEYNAMES, the BBC's
+  internal key numbers, OSBYTE &7A scan).  tools/title_assets.py MENU_BBC / menu_screen(items, pitch 18); the C64 overlay keeps 3 items
+  (title_loop.s: MENU_EXTRA).
+- Preferences live at $0AF8-$0AFF (platform.inc PREF_KEYS / PREF_SOUND / PREF_MAGIC = $A5): FARBSS ends at $0AF3, nothing clears them;
+  the title sets the defaults when the magic is missing, the game's start-up does too.  NOT saved to disc (power-off forgets them).
+  The game: KEYS is table driven (4 keys from PREF_KEYS; freed 21 bytes of main RAM: 23 free); SNDTICK drops requests when PREF_SOUND = 1.
+- gfx.s OPUTCH still said 100 characters (the font has 94 since the glyph cut): fixed.
+- Tests: title_test (menu pixel-exact with the state word, toggle off / on, Controls with A S D F), sim_test keys_test.
+
+## Bank 7 rework, code in bank 7, the rest of the sounds (BBC, 2026-11-29)
+- Backgrounds: the packed file (tools/bbc_assets.py bg_file: PackBits rows in two independently LZSA2-packed halves, split at a block of 8
+  rows, header [block, length of half 1]) is *SRLOADed into bank 7 at BGPACK ($A6D0; BG2 is the biggest, 5,984 bytes) by HAL_LOADBG
+  (OSCLI "SRLOAD :d.Bn A6D0 7"); every room build unpacks half 1 to BGSRC = $5800 (the main screen's RAM: the shadow screen is shown), scatters
+  rows into the clean room, and at the split block (BGSWITCH counts BGBLKS down) unpacks half 2 over it (HAL_BGDEC).  The group file in
+  $3000-$57FF is no longer touched, so its cache survives.  Room build time is about what it was (0.5-0.8 s in the sim for room 1).
+- Bank 7 is free from $8000 to $A6CF: FAR7 (far7.s, file FAR7 *SRLOADed at $8000 by !BOOT) = code + the sound scripts.  FARJSR picks the bank
+  by the target: below $A400 bank 7, else bank 5.  Code in bank 7 must page no bank (it would page itself away) - it may toggle ACCCON X.
+  Now there: CLRSHADOW, COPYSH (the start-up copies into the shadow RAM; SHADOWCOPY and the SNDPUT trampoline are gone: main RAM -182).
+- The title program and the game-over overlay used bank 7 for their clean picture: now bank 4, with their own copy of the LZSA2 decoder
+  (core lzsa2.s: LZSEG names its segment; in gover.s it is a scope GLZ).  The game's DEC7 only serves the game (groups, background halves).
+- Disc: side 0 31 files (the limit): SND6 is appended to SPR6 (bank 6 $BF50 follows its end), FAR7 is the new file.
+- Sounds: all 30 now (17 Thunder in the closing animation's bolt; 29 Music = the room's jingle at the end of BUILDROOM, low priority like the
+  ticks: effects cut it, it never cuts one; 27 / 28 name entry).  Scripts: shadow RAM tail, bank 6 tail, bank 7 (SNDD7, after FAR7's code);
+  RDB picks by address (< $80 shadow, < $A400 bank 7, else bank 6).  Bank 5 free: ~267 bytes.  Main RAM free: ~3 bytes.
+- Title Sound item has three states: on (0) / fx (2: effects only, no room music) / off (1).
+- Not done: the windows' lightning (every window object, open or closed: pane rectangles from boundRect, bolts XORed for three frames, then the
+  panes filled black; needs the window rect in the cycle block header like the mirror, a state machine and a drawing path), the 30-tick
+  "Time Bonus" box (the strip shows the message instead), the scrolling room transitions (a fade).  The band / battery "tokens" the Mac pops
+  are the strip's icons (already drawn).
+
+## Window lightning (BBC, 2026-11-29)
+- Every room with a window object (open or closed: 6 of the 63 rooms): the cycle block header's flags bit 2 (tools/make_data.py), HASWIN (ZP) set by
+  CYINIT_R, STORMSTART at the end of the cycle set-up schedules the first flash 120 + Randomize(120) ticks on; STORM (far7.s, bank 7, FARCALLed
+  from LOGICEND through STORMTICK) flashes after that: update 1 and 3 swap paper and ink (all 16 ULA palette entries), 2 as before, 4 as before +
+  Thunder (17) and the next flash Randomize(255) ticks on (Mac: 300).  FADEOUT (room change) calls STORMOFF: the paper back to white.
+- Deliberate difference: the Mac draws a bolt in the window panes for three frames and fills the panes black (G-PlayActive.p DrawFlipScene);
+  that needs a drawing path of its own (erase entries for a pane-sized rectangle, an XOR line plot); the whole-screen flicker costs 100 bytes of
+  bank 7 and nothing in main RAM.  Test: sim_test storm_test.
+- The Mac's 30-tick "Time Bonus = n" box is not drawn: the strip shows the same message for a few updates after the room change (BONUST).
+
+## Preferences saved, menu highlight (BBC, 2026-11-29)
+- The title's key and sound settings are kept in the SCORES file: 8 more bytes after the table (keys 4, sound, 2 spare, $A5; the disc file is 1,128 bytes,
+  make_disc appends them; SCBUF is SCLEN + 8 on the BBC, SAVESC writes all 1,128, so the game-over overlay keeps them).  The title loads them at its
+  first start (LOADPREFS, when PREF_MAGIC is not set) and saves after the Sound toggle and after Controls (SAVEPREFS: load, patch, save).  A
+  write-protected disc just keeps the settings for the session.
+- Menu: with the 18-line pitch the text (16 lines) started 3 lines into a 16-line bar and ran out of it; the text is now 1 line in, the bar the full
+  pitch (title_assets.py toff / MENU_TOFF).
+
+## Hang after the high-score name (BBC, 2026-11-29, user: "seems to hang after entering high score")
+- Cause (by reasoning, not reproduced: the sim has no DFS): the carriage-return sound (28) was still playing when SAVESC wrote SCORES; the vsync
+  event then paged bank 5 / 6 / 7 and set ACCCON X in the middle of the DFS's work.  Before the keystroke sounds no sound ever played during a save.
+- Fix: QUIET (far7.s): wait up to ~1 s for the engine to go idle, then send the stop request, before every disc access a sound could overlap:
+  HAL_GAMEOVER (loading GOVER: the last crash sound), the closing picture, LOADSC after the closing (thunder), SAVESC after the name.  Room builds
+  already stop the sound in FADEOUT.  GOVNAME / CMD_TITLE lost their ":0." (main RAM: 2 bytes free).
+
+## Noise like the approved previews (BBC, 2026-11-29, user: "mostly shrill clicks and beeps, not at all like the WAV files")
+- The previews the user approved (build/sound_preview_v1) rendered the noise 32x too slowly (61-244 shifts a second: a low rumble); the fix
+  made the previews and the game use the chip's real fixed rates (7.8 / 3.9 / 2 kHz: hiss), which is what the Master played - shrill.
+- Now the game shifts the noise with tone 2 (noise control 7 = white, rate from tone 2, which stays silent) at periods 512 / 1023 / 1023 =
+  244 / 122 / 122 shifts a second (tools/sound_synth.py NZPER; sound.s NZLO / NZHI, written when the rate changes): the v1 rumble, except the
+  lowest rate (61 in v1, the chip's slowest via tone 2 is 122).  build/sound_preview is rendered with exactly this.  sim sound_test checks tone 2.
+
+## Sound: pitch detection fixed, bass via periodic noise (2026-11-29)
+
+User on hardware: the room-start tune still shrill; an up/down chirp in play that speeds up.
+- Cause: sound_synth.analyse's autocorrelation locked onto its shortest lag (4464 Hz) on these smooth 22 kHz
+  samples: Thunder 57/60 frames, Music 38, Bass Line 12, Beam In/Blower/Zap/Shred most of theirs were 4.4 kHz
+  beeps (in the v1 previews too).  Music (29) and Bass Line (30) are really bass: 74-126 Hz and 84 Hz, mostly
+  below the tone channels' 122 Hz floor.
+- Now YIN (YIN_TH 0.35), 33 Hz-4 kHz.  33-122 Hz -> BASS frame: periodic noise clocked by tone 2 (silent),
+  N 68-255 -> 125,000 / (15 N) Hz.  Verified on smspower.org/Development/SN76489: BBC chip = 15 bit
+  register (Sega 16), periodic = loop of the register, shift on tone 2's 0->1 (once per cycle), and a noise
+  control write resets the register -> the engine writes $E3 only when switching to bass (sim checks this).
+- Script token $B1-$BF = bass, attenuation token-$B1, next byte N.  Engine 327 bytes (ENGINE 0x147), the
+  shadow tail is exactly full; bank 7 sound data 601 bytes.
+- The chirp = Bass Line (30), the Mac's BumpTheBass: faster as the room's time bonus runs out.  The Mac
+  plays it only with music on (DoTheBass: if musicOn) -> SNDBASS now does nothing unless PREF_SOUND = 0.
+- build/sound_preview regenerated (tone / bass / noise counts per sound).  sim sound: PASS.
+
+## BBC "Bad program" after the high scores: fault catcher (2026-11-29)
+User: "Bad program" again after the high-score table.  BASIC prints that for ANY BRK once the game has overwritten
+its program area, so the real error is invisible; the sims (gover_test) pass - they trap OSCLI / OSFILE, so a
+MOS / DFS-side failure cannot show there.  Not found by reading the code, so instead:
+- gover.s now ends with FARCALL CHAIN7 (far7.s, bank 7): BRKV -> gover.s CATCHS (&46BF, GOVERD: nothing loads
+  over it while the title runs: title code < &2E06, TSPR &3000-&3397, packed screens from &50DF), then *RUN TITLE.
+- CATCH7: MODE 7, "Glider: error &nn at &xxxx" + the message + "Please note this down"; halts.  "the title
+  program returned" if *RUN comes back.  title.s STARTGAME puts the old BRKV back (PREF_OLDBRK, &0AFD) before
+  the game loads.  gover_test checks BRKV and a fake BRK's output.
+- Next: the user's report of that screen tells where it breaks.
+
+## C64 sound: some of the sounds (2026-11-29)
+User: "tight on space, but can we at least get some of the sounds in?"
+- No resident room (main program had 75 bytes).  The engine + scripts are a WINDOW of every room file without a
+  mirror: SNDWIN $9D80-$9FFF (link.cfg SNDMEM, 636 of 640 bytes; MARKMEM cut to $180, marker code ends $9D53).
+  Its state is in the window, so each room load starts it fresh.  Mirror rooms: silent (MIRWIN fills that space).
+- SNDROOM (core CYINIT start, macro SOUNDROOM, build window): SNDOK := signature byte $5A at $9D80 (c64_assets
+  asserts mirror.s's byte there differs).  IRQBODY: jsr SNDWIN+1 while SNDOK.  HAL_LOADING: $D418 := 0 (the IRQ
+  is off during loads).  ovl.s TITLE / GOVER64: SNDOK := 0.  ZP $8C SNDNEW, $8D SNDOK, $8E ISNTSC (link.cfg ZP
+  now ends $8B).  START detects PAL / NTSC (last raster line); NTSC runs 5 frames in 6 IRQs (50 Hz frames).
+- tools/c64_sound.py: the BBC's frames (sound_synth.analyse) as SID voice 1 scripts: pulse 50 %, bass = pulse
+  1/15 ($111), noise waveform at the BBC's tone-2 noise rates (F 250 / 125); attenuation -> $D418 volume.
+  SID facts verified in reSID wave.h (Fout = F*C/2^24; noise shifts on accumulator bit 19's rising edge, F*C/2^20
+  a second).  Tuned for NTSC (1,022,727 Hz); PAL plays 3.8 % flat.
+- In (15, DATA_MAX 400): Awww, Bounce, Alarm Clock, Crunch, Drip, Energize, Fire Band, Guitar 2, Grease, Click,
+  Pop, Toast Land/Launch, Zap, Little Tick.  Out: Whistle, Hey!, Beam In, Guitar 1, Shred, Blower, Yeow, Teapot,
+  Strum, Score Tick, music.  Resident cost 4 bytes per SOUND call of a sound that is in: main program now 6
+  bytes free - Beam In / Hey! would need resident bytes too.
+- Also fixed: the C64 build was broken by last session's BBC-only FARCALL QUIET in gover.s -> macro SOUNDQUIET.
+- Test: sim_test sound_test (ONLY=sound): every sound's SID frames, request rules, NTSC pacing; the room build
+  loop checks SNDOK = not MIRROR for rooms 1-40.  Full c64-test + ovl test PASS.
+
+## The disc corruption: DFS catalogue order (2026-11-29)
+The catcher showed "error &00 at &7369" (CPU in screen memory) and the user's Gotek image no longer booted.
+Their image (copied to build/corrupt.dsd) against the built one: only side 0 sectors 0-6 differ - the game's
+SCORES save went to SECTOR 2, over !BOOT and TITLE (both still catalogued), so *RUN TITLE ran junk.
+Cause: build_ssd (petscii-robots-bbc/tools/make_bbc_ssd.py, used in place) writes the catalogue in ascending
+start-sector order; Acorn DFS keeps it descending and finds free space by that order.  Fix: make_disc.py
+dfs_order() re-sorts both sides (asserted).  Not a game-code bug; the earlier "hang after the name" was most
+likely the same thing.  The same writer in the other BBC ports has the same order - matters for any of them that
+saves to its disc (not changed: another project).  The fault catcher stays (bank 7, costs nothing in play).
+
+## Screenshots (2026-11-29, user: "3 screenshots from each version", emulators allowed)
+screenshots/{bbc,c64}-{title,room1,room2}.png, in README.md (Galaforce1C64 layout).  Method: Xephyr :9 (the user's
+display untouched), keys by XTEST into :9 only.  BBC: b-em -m10 (Master) with a scratch copy of b-em.cfg (sound
+off), `import -display :9` of b-em's 704x553 picture, cropped.  C64: x64sc -ntsc with -remotemonitor on
+127.0.0.1:6510 and the monitor's `screenshot "f" 2` (native 384x247, 2 colours; the window grab was smeared by
+VICE's 1.58x scaling), cropped and doubled (nearest).  Room 1 / 2 by holding X after RETURN on the menu.

@@ -63,13 +63,14 @@ def sprite_masks(art):
     object at y 227-264 run into columns 160-161 of the copter strip, so copter frames
     1, 2, 3, 6 and 7 carried a sliver of them on their left edge (the Mac draws it too:
     CopyMask with animateRct for both art and mask) - it flickered as the copter
-    animated.  Columns 0-1 of a copter frame are cleared where columns 2-3 are empty
-    (cut off from the copter); frames 0 and 4, whose rotor reaches column 0, keep them.
+    animated.  Columns 0-1 of a copter frame are cleared in every line where columns 2-3 are
+    empty (cut off from the copter): frames 0 and 4, whose rotor reaches column 0, keep the rotor
+    but not the same sliver in their last four lines (it showed at the bottom left, 2026-11-29).
     Static objects keep using art[129] as it is."""
     m = art[129].copy()
     for l, t, r, b in COPTER_RECTS:
-        if not m[t:b, l + 2:l + 4].any():
-            m[t:b, l:l + 2] = 0
+        gone = ~m[t:b, l + 2:l + 4].any(axis=1)
+        m[t:b, l:l + 2][gone] = 0
     return m
 
 

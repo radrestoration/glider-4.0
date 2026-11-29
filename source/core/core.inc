@@ -24,7 +24,7 @@
 ;   HAL_LOADBG      A = background 0-9: packed rows at BGSRC in bank BGBANK
 ;   HAL_ROOMREADY   the clean room is complete (invalidate screen buffers etc.)
 ;   HAL_STRIPCLEAR  blank status strip
-;   HAL_PUTCH       A = ASCII character (or strip icon 128-130): draw it in the strip
+;   HAL_PUTCH       A = ASCII character (or strip icon 123-125): draw it in the strip
 ;                   font (build/data/FONT, tools/font.py) at strip pixel x TX (16 bits);
 ;                   TX += width + 1
 ;   HAL_REFRESH     clean-room bytes changed (a collected item): columns CC_COL ..
@@ -70,6 +70,7 @@ E_SLIDE = 10                    ; grease spilt
 E_TRICK = 11                    ; bonus rect
 E_ENERGIZE = 12                 ; battery
 E_BAND  = 13                    ; rubber bands
+E_PLAY  = 14                    ; guitar
 E_LIGHT = 15                    ; light switch
 E_ZAP   = 16                    ; outlet
 E_AIRON = 17                    ; thermostat
@@ -116,9 +117,9 @@ S_BOTTOM = 2
 S_LEFT  = 3
 S_RIGHT = 4
 
-ICON_GLIDER = 128               ; strip font icons (tools/font.py)
-ICON_BAND = 129
-ICON_BATTERY = 130
+ICON_GLIDER = 123               ; strip font icons (tools/font.py)
+ICON_BAND = 124
+ICON_BATTERY = 125
 
 BONUSTIME = 256                 ; kBonusTimeToBeat
 SCOREINC = 37                   ; score odometer step per update (kFastScoreIncrement)

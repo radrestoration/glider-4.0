@@ -44,8 +44,10 @@ def main():
     rnd(4, 0, 0x4000)
     rnd(5, 0, 0x2400)
     rnd(5, 0x2400 + b5, 0x4000)
-    rnd(6, spr6, 0x4000)
-    rnd(7, 0, 0x3ED0)
+    snd6 = len(open(os.path.join(B, "bbc", "SND6"), "rb").read())
+    far7 = len(open(os.path.join(B, "bbc", "FAR7"), "rb").read())
+    rnd(6, spr6 + snd6, 0x4000)
+    rnd(7, far7, 0x3ED0)
     hist = collections.deque(maxlen=50)
     orig = c.step
 

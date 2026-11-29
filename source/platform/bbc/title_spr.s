@@ -17,20 +17,22 @@ SPRINIT:
         rts
 
 ; Each flyer is drawn in one pass, every byte written once: (clean AND keep) OR data, so the screen never
-; shows it erased; only the columns it has moved out of are put back first.  With the two close together
-; (rare: the plane can catch up after the wraps) the exact old way: both erased, then both drawn over the
-; screen.  (The old way, with the erase gap, flickered; the platform's VSYNC also times this after the
-; beam has passed the flyers' rows.)
-; A = 0: the glider (and, with the two close together, the plane too: the exact way), 1: the plane
+; shows it erased; only the columns it has moved out of are put back first.  The platform's VSYNC times
+; this after the beam has passed the flyers' rows: the glider in one frame, the plane in the next.
+; With the two close together (|dx| < 72: the plane can catch up after the wraps) both in the first frame
+; (ANBOTH: the loop skips the second): both moved, both lots of left columns put back, the glider drawn,
+; then the plane over it - inside the glider's new rectangle on what is on the screen (clean + glider),
+; elsewhere on clean.  The same layering as the Mac's (the plane on top), still one write per byte.
+; A = 0: the glider (or both, close together), 1: the plane
 ANIMN:  sta SPR_N
 .ifndef PLATFORM_C64
-        lda #7
+        lda #4
         jsr HAL_PAGE
 .endif
         lda SPR_N
         bne @two
         sta ANBOTH
-        sec                     ; d = glider x - plane x: |d| < 72 -> both now, the exact way
+        sec                     ; d = glider x - plane x: |d| < 72 -> both now
         lda XL
         sbc XL+1
         tax
@@ -40,12 +42,11 @@ ANIMN:  sta SPR_N
         cmp #$FF
         bne @one
         cpx #<-72+1
-        bcs @both
+        bcs ANIMBOTH
         bcc @one
 @pos:   cpx #72
+        bcc ANIMBOTH
         bcs @one
-@both:  inc ANBOTH
-        jmp ANIMSLOW
 @two:   lda ANBOTH
         beq @one
         rts
@@ -53,36 +54,47 @@ ANIMN:  sta SPR_N
         jsr SPRSET
         jmp SPRFAST
 
-ANIMSLOW:
+ANIMBOTH:
+        inc ANBOTH
         lda #0
         sta SPR_N
-:       jsr SPRSET              ; erase (copy the clean room back), move, draw
-        jsr SPRERASE
+        jsr SPRMOVE
         inc SPR_N
-        lda SPR_N
-        cmp #2
-        bne :-
+        jsr SPRMOVE
+        jsr SPRSET              ; the plane's left columns, then the glider's
+        jsr ERASEVAC
         lda #0
         sta SPR_N
-:       jsr SPRMOVE
         jsr SPRSET
-        jsr SPRDRAW
-        ldx SPR_N
+        jsr ERASEVAC
+        jsr DRAWFAST            ; the glider on clean
         lda SPR_C
-        sta OLDC,x
+        sta OLDC
         inc SPR_N
-        lda SPR_N
-        cmp #2
-        bne :-
+        jsr SPRSET
+        inc FS_BASE             ; the plane over it
+        jsr DRAWFAST
+        dec FS_BASE
+        lda SPR_C
+        sta OLDC+1
         rts
 
 ; the flyer SPR_N (SPRSET done for its new place): the old columns the new one does not cover back to
 ; clean, then the new one in one pass
 SPRFAST:
+        jsr ERASEVAC
+        jsr DRAWFAST
+        ldx SPR_N
+        lda SPR_C
+        sta OLDC,x
+        rts
+
+; the old columns of flyer SPR_N (OLDC) that its new place (SPR_C, SPRSET done) does not cover: back to clean
+ERASEVAC:
         ldx SPR_N
         lda OLDC,x
         cmp #$80
-        beq @draw               ; (nothing drawn yet)
+        beq @rts                ; (nothing drawn yet)
         sta FS_EC
         lda #0
         sta FS_EI
@@ -100,11 +112,7 @@ SPRFAST:
         lda FS_EI
         cmp SPR_WB
         bne @e
-@draw:  jsr DRAWFAST
-        ldx SPR_N
-        lda SPR_C
-        sta OLDC,x
-        rts
+@rts:   rts
 
 ; A = byte column (signed): its SPR_H rows from SPR_Y back to clean, if it is on the screen
 ERASECOL:
@@ -122,18 +130,33 @@ ERASECOL:
         sta FS_COFF+1
         lda T0
         sta FS_COFF
-        lda #0
-        sta FS_R
-@r:     clc
         lda SPR_Y
-        adc FS_R
         jsr ROWADR              ; SCR / VP, Y = line in the cell
-        lda (VP),y
+        ldx SPR_H
+@r:     lda (VP),y
         sta (SCR),y
-        inc FS_R
-        lda FS_R
-        cmp SPR_H
+        iny
+        cpy #8
+        bne :+
+        jsr NEXTCELL
+        ldy #0
+:       dex
         bne @r
+        rts
+
+; SCR, VP += 320: the next cell row
+NEXTCELL:
+        clc
+        lda SCR
+        adc #<320
+        sta SCR
+        sta VP
+        lda SCR+1
+        adc #>320
+        sta SCR+1
+        clc                     ; (VP = SCR + VOFF pages: the low byte's carry is in SCR+1 already)
+        adc #VOFF
+        sta VP+1
         rts
 
 ; A = screen line -> SCR = its cell row's address + FS_COFF, VP = the clean copy there, Y = line in the cell
@@ -158,7 +181,9 @@ ROWADR: pha
         tay
         rts
 
-; the flyer at SPR_C (signed), SPR_Y: every visible byte = (clean AND keep) OR data
+; the flyer at SPR_C (signed), SPR_Y: every visible byte = (base AND keep) OR data, base = clean - or, with
+; FS_BASE (the plane over the glider), the screen where the glider's new rectangle is.  The picture's bytes
+; are indexed row * WB + column (X), so the keep / data addresses are set once.
 DRAWFAST:
         lda #0                  ; visible columns I0 .. I1 - 1 of the picture
         sta FS_I0
@@ -200,9 +225,11 @@ DRAWFAST:
         sta FS_COFF
         lda SPP                 ; the keep rows at SPP, the data rows WB * H on
         sta @k+1
+        sta @k2+1
         sta FS_D
         lda SPP+1
         sta @k+2
+        sta @k2+2
         sta FS_D+1
         ldx SPR_H
 :       clc
@@ -215,53 +242,106 @@ DRAWFAST:
         bne :--
         lda FS_D
         sta @d+1
+        sta @d2+1
         lda FS_D+1
         sta @d+2
-        lda FS_I1
-        sta @cp+1
+        sta @d2+2
+        lda FS_I0
+        asl
+        asl
+        asl
+        sta FS_I08
+        lda SPR_Y
+        jsr ROWADR
+        sty FS_LN
         lda #0
         sta FS_R
-@row:   clc
-        lda SPR_Y
-        adc FS_R
-        jsr ROWADR
-        lda FS_I0               ; Y = line + I0 * 8, X = I0
-        tax
-        asl
-        asl
-        asl
-        sta T0
-        tya
-        ora T0
+        sta FS_XR
+@row:   lda FS_LN               ; Y = line + I0 * 8; X = row * WB + I0 .. + I1
+        ora FS_I08
         tay
-@b:     lda (VP),y
-@k:     and $FFFF,x             ; (patched) the keep row
-@d:     ora $FFFF,x             ; (patched) the data row
+        clc
+        lda FS_XR
+        adc FS_I1
+        sta @cp+1
+        sta @cp2+1
+        lda FS_XR
+        adc FS_I0
+        tax
+        lda FS_BASE
+        bne @chk
+@pl:    lda (VP),y
+@k:     and $FFFF,x             ; (patched) keep
+@d:     ora $FFFF,x             ; (patched) data
         sta (SCR),y
         tya
         clc
         adc #8
         tay
         inx
-@cp:    cpx #0                  ; (patched) I1
-        bne @b
-        clc                     ; next rows
-        lda @k+1
-        adc SPR_WB
-        sta @k+1
-        bcc :+
-        inc @k+2
+@cp:    cpx #0                  ; (patched) the row's end
+        bne @pl
+        jmp @nx
+@chk:   clc                     ; one of the glider's rows? its new bytes (OLDC ..) are on the screen
+        lda SPR_Y
+        adc FS_R
+        sec
+        sbc #SPR0_Y
+        cmp #SPR0_H
+        bcs @pl
+        sec                     ; SA = XR + max(0, OLDC - C), SB = XR + OLDC + WB0 - C (none if <= 0)
+        lda OLDC
+        sbc SPR_C
+        bpl :+
+        lda #0
 :       clc
-        lda @d+1
+        adc FS_XR
+        sta @sa+1
+        clc
+        lda OLDC
+        adc #SPR0_WB
+        sec
+        sbc SPR_C
+        bmi @pl
+        beq @pl
+        clc
+        adc FS_XR
+        sta @sb+1
+@ch:
+@sa:    cpx #0                  ; (patched)
+        bcc @cl
+@sb:    cpx #0                  ; (patched)
+        bcs @cl
+        lda (SCR),y
+        jmp @k2
+@cl:    lda (VP),y
+@k2:    and $FFFF,x             ; (patched) keep
+@d2:    ora $FFFF,x             ; (patched) data
+        sta (SCR),y
+        tya
+        clc
+        adc #8
+        tay
+        inx
+@cp2:   cpx #0                  ; (patched)
+        bne @ch
+@nx:    clc                     ; the next row
+        lda FS_XR
         adc SPR_WB
-        sta @d+1
-        bcc :+
-        inc @d+2
+        sta FS_XR
+        inc FS_LN
+        lda FS_LN
+        cmp #8
+        bne :+
+        lda #0
+        sta FS_LN
+        jsr NEXTCELL
 :       inc FS_R
         lda FS_R
         cmp SPR_H
-        bne @row
-        rts
+        beq :+
+        jmp @row
+:       rts
 
 ; SPR_N -> SPX, SPR_WB, SPR_H, SPR_Y, SPP (frame for SPX & 4)
 SPRSET: ldx SPR_N
@@ -358,158 +438,3 @@ SPRMOVE:
         lda #>-120
         sta XH,x
 @rts:   rts
-
-; one row of the sprite on screen: SCR = address of byte column SPR_C on row SPR_Y + SPR_R
-; (16 bit: may be left of the screen; only 0..39 are touched)
-SPRROW: clc
-        lda SPR_Y
-        adc SPR_R
-        tay
-        lsr
-        lsr
-        lsr
-        tax                     ; cell row
-        tya
-        and #7
-        sta T2                  ; line in the cell
-        clc
-        lda ROWLO,x
-        adc T2
-        sta SCR
-        lda ROWHI,x
-        adc #0
-        sta SCR+1
-        lda SPR_C               ; + column * 8 (signed)
-        sta T0
-        lda #0
-        bit T0
-        bpl :+
-        lda #$FF
-:       sta T1
-        asl T0
-        rol T1
-        asl T0
-        rol T1
-        asl T0
-        rol T1
-        clc
-        lda SCR
-        adc T0
-        sta SCR
-        lda SCR+1
-        adc T1
-        sta SCR+1
-        rts
-
-; erase: the clean room back over the sprite's rectangle
-SPRERASE:
-        lda #0
-        sta SPR_R
-@row:   jsr SPRROW
-        lda SPR_C
-        sta T5                  ; column
-        ldx #0
-@col:   lda T5
-        bmi @skip
-        cmp #40
-        bcs @skip
-        lda SCR                 ; the clean copy is the screen + VOFF pages
-        sta VP
-        lda SCR+1
-        clc
-        adc #VOFF
-        sta VP+1
-        ldy #0
-        lda (VP),y
-        sta (SCR),y
-@skip:  clc
-        lda SCR
-        adc #8
-        sta SCR
-        bcc :+
-        inc SCR+1
-:       inc T5
-        inx
-        cpx SPR_WB
-        bne @col
-        inc SPR_R
-        lda SPR_R
-        cmp SPR_H
-        bne @row
-        rts
-
-; draw: screen = (screen AND keep) OR data
-SPRDRAW:
-        lda #0
-        sta SPR_R
-@row:   jsr SPRROW
-        ldy SPR_R               ; keep row y: SPP + y * WB; data row: that + WB * H
-        lda #0
-        sta PTR
-        sta PTR+1
-        ldx SPR_R
-        beq @got
-:       clc
-        lda PTR
-        adc SPR_WB
-        sta PTR
-        bcc :+
-        inc PTR+1
-:       dex
-        bne :--
-@got:   clc
-        lda PTR
-        adc SPP
-        sta PTR
-        lda PTR+1
-        adc SPP+1
-        sta PTR+1               ; PTR = keep row
-        ldx SPR_H               ; P2 = data row = PTR + WB * H
-        lda PTR
-        sta P2
-        lda PTR+1
-        sta P2+1
-:       clc
-        lda P2
-        adc SPR_WB
-        sta P2
-        bcc :+
-        inc P2+1
-:       dex
-        bne :--
-        lda SPR_C
-        sta T5
-        ldx #0                  ; byte index in the row
-@col:   lda T5
-        bmi @skip
-        cmp #40
-        bcs @skip
-        txa
-        tay
-        lda (PTR),y             ; keep
-        ldy #0
-        and (SCR),y
-        sta T6
-        txa
-        tay
-        lda (P2),y              ; data
-        ora T6
-        ldy #0
-        sta (SCR),y
-@skip:  clc
-        lda SCR
-        adc #8
-        sta SCR
-        bcc :+
-        inc SCR+1
-:       inc T5
-        inx
-        cpx SPR_WB
-        bne @col
-        inc SPR_R
-        lda SPR_R
-        cmp SPR_H
-        beq @done
-        jmp @row
-@done:  rts
-

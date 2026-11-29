@@ -23,11 +23,22 @@ CAMERA:
         bne @ty
 :       dec CAMX
 @ty:    jsr CAMVERT
+.ifdef CAM_VMODES               ; (the C64, to compare on the real machine - V cycles CAMVMODE: 0 the BBC's
+        ldx CAMVMODE            ;   pan, 1 the pan at half speed, 2 straight to the target: each step there
+        beq @pan                ;   is a full redraw, so a pan shows as jumps of a few cells)
         lda CAMTY
-.ifdef CAM_VJUMP
-        sta CAMY                ; (the C64: straight there - its view is redrawn whole anyway, and a
-        rts                     ;   pan would show as several uneven jumps while the redraws catch up)
+        dex
+        beq @half
+        sta CAMY
+        rts
+@half:  lda CAMTOG
+        eor #1
+        sta CAMTOG
+        bne @pan
+        rts
+@pan:
 .endif
+        lda CAMTY
         cmp CAMY
         beq @done
         bcc :+

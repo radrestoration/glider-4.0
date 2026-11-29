@@ -101,20 +101,23 @@ GOVERRUN:
         lda ROOM                ; 0: the house was completed / left by the front door
         bne :+
         jsr CLOSING
-:       jsr LOADSC
+:       SOUNDQUIET              ; (far7.s) the thunder done before the disc is read
+        jsr LOADSC
         jsr TOTAL
         jsr GAMEOVER
         jsr SORTHI
         bcc @out
         jsr GETNAME
-        jsr SAVESC
+        SOUNDQUIET              ; the carriage return's sound done before the disc is written (a sound playing while the
+        jsr SAVESC              ;   DFS works hung the Master: the interrupt pages the ROMs and the shadow RAM)
         jsr DRAWHI
         jsr WAITKEY
 @out:
 .ifdef PLATFORM_C64
         rts
 .else
-        ; fall into EVOFF
+        jsr EVOFF
+        FARCALL CHAIN7          ; (far7.s: runs the title, does not return)
 
 ; the game is over and the title program loads over the game next (HAL_GAMEOVER): the vsync
 ; event handler (EVT) lives in the game's own code, so switch the event off and put the old
@@ -296,6 +299,7 @@ GAMEOVER:
         sta LY
         ldx #0
 @one:   stx GO_K
+        SOUND 21                ; Score Tick
         lda LETSEQ,x
         jsr BLITLET
         jsr ADD36
@@ -688,6 +692,7 @@ GETNAME:
         lda PLAYERNAME
         beq @key
         dec PLAYERNAME
+        SOUND 27                ; Keystroke
         jmp @show
 @ch:    cmp #32
         bcc @key
@@ -704,8 +709,10 @@ GETNAME:
         inx
         sta PLAYERNAME,x
         stx PLAYERNAME
+        SOUND 27
         jmp @show
-@ok:    ldx GO_RANK             ; hiName[rank] := playerName
+@ok:    SOUND 28                ; Carriage Return
+        ldx GO_RANK             ; hiName[rank] := playerName
         jsr SCENT
         ldy #6
         ldx #0
@@ -776,11 +783,21 @@ WAITKEY:
         rts
 
 
+; the overlay's own LZSA2 decoder: the one in bank 7 (DEC7) writes main RAM and bank 7 only, and the closing picture goes to bank 4
+.ifndef PLATFORM_C64
+.define LZSEG "GOVER"
+.scope GLZ
+.include "lzsa2.s"
+.endscope
+.undefine LZSEG
+.segment "GOVER"          ; (lzsa2.s ends in .code)
+.endif
+
 ; ---------------------------------------------------------------- ClosingAnimation
 ; G-PlaySetUp.p 51: the farm picture dissolves in; 200 frames of a twister (1 px left every 4th
 ; frame, pictures 1 2 3 1 ...), a tiny glider (2 px left, 1 px up every other frame) and, one
-; frame in 20, a lightning bolt; RETURN / SPACE ends it.  Sounds not yet.
-; The picture (TCLOSE) is unpacked into bank 7 and is what everything is erased from; the
+; frame in 20, a lightning bolt; RETURN / SPACE ends it.
+; The picture (TCLOSE) is unpacked into bank 4 and is what everything is erased from; the
 ; sprites (TCSPR: mask and data rows, not shifted) are loaded to CSBUF and shifted as they go.
 .ifndef PLATFORM_C64
 CSBUF   = $4C00
@@ -796,10 +813,14 @@ CLOSING:
         sta FILEBLK
         lda #>CLNAME
         sta FILEBLK+1
+        SOUNDQUIET
         ldx #<$8000
         ldy #>$8000
-        jsr PACKLOAD            ; -> bank 7 (stays paged)
-        lda #7
+        jsr PACKLD
+        lda #4                  ; (the bank 7 decoder cannot write bank 4: this overlay has its own)
+        jsr HAL_PAGE
+        jsr GLZ::LZSA2
+        lda #4
         sta CLEANBANK
         jsr DISSBLOCKS
         lda #<CSNAME
@@ -856,6 +877,7 @@ CLFRAME: lda TICKS
         lda #20                 ; Randomize(20) = 0: a bolt
         FARCALL RANDOMIZE
         bne :+
+        SOUND 17                ; Thunder
         jsr CASTBOLT
 :       jsr DRAWTW
         jsr DRAWGL
@@ -1359,6 +1381,18 @@ CASTBOLT:
         lsr
         sta BOLTX1
         rts
+
+.ifndef PLATFORM_C64
+; the fault catcher's entry (far7.s CHAIN7 / CATCH7): BRKV points here until the title chains the game; at &4090+
+; (GOVERD) it stays intact while the title runs (title below &2E06, TSPR &3000-&3397, its packed screens from &50DF)
+.segment "GOVERD"
+CATCHS: lda #7
+        sta ROMSEL_SH
+        sta ROMSEL
+        jmp CATCH7
+.segment "GOVER"
+.endif
+
 
 .include "gfx.s"
 .include "scores.s"

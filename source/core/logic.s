@@ -328,7 +328,8 @@ COLLISION:
         rts
 
 ; crashIt / BiteIt: fade out
-CRASH:  lda #M_FADEOUT
+CRASH:  SOUND 1                 ; Awww (CRASH2: no sound of its own: the zap)
+CRASH2: lda #M_FADEOUT
         sta MODE
         lda #0
         ldx ISFWD
@@ -450,6 +451,7 @@ BURNSHRED:
         bvc :+
         eor #$80
 :       bpl @rts
+        SOUND 1
         lda #M_FADEOUT
         sta MODE
         lda #0

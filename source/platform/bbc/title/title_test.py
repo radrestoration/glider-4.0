@@ -57,6 +57,7 @@ class Master:
         self.keys = set()
         self.cli = []
         self.loads = []
+        self.saved = None
         self.L = {}
         for line in open(os.path.join(B, "bbc", "title.dbg")):
             m = re.match(r'sym\s.*name="(\w+)".*val=0x([0-9A-F]+)', line)
@@ -80,6 +81,8 @@ class Master:
         elif c.a == 0x81:
             k = c.x ^ 0xFF
             c.x = c.y = 0xFF if k in self.keys else 0
+        elif c.a == 0x7A:                               # scan from key number X: the first one down
+            c.x = min([k for k in self.keys if k >= c.x], default=0xFF)
 
     def oscli(self, c):
         p = c.x | (c.y << 8)
@@ -90,6 +93,11 @@ class Master:
     def osfile(self, c):
         m = c.m
         blk = c.x | (c.y << 8)
+        if c.a == 0:                                    # save (the preferences, in SCORES)
+            st = m[blk + 10] | m[blk + 11] << 8
+            en = m[blk + 14] | m[blk + 15] << 8
+            self.saved = bytes(m[st:en])
+            return
         assert c.a == 0xFF
         p = m[blk] | (m[blk + 1] << 8)
         name = bytes(m[p:p + 20]).split(b"\r")[0].decode().split(".")[-1]
@@ -139,8 +147,17 @@ def check(name, got, want):
 
 def main():
     art = rr.load_art()
-    menu, bar = ta.menu_screen(art)
+    menu, bar = ta.menu_screen(art, ta.MENU_BBC, 18)
     p1, p2 = ta.help_pages(art)
+
+    def with_state(img, on):
+        out = img.copy()
+        m = ta.text_mask({0: "on", 1: "off", 2: "fx"}[on], ta.SCALE_MENU)
+        y, x = bar["tops"][3] + bar["toff"], bar["sx0"] * 8
+        out[y:y + m.shape[0], x:x + m.shape[1]] |= m
+        return out
+    menu_on = menu
+    menu = with_state(menu_on, 0)
     sim = Master()
     L = sim.L
     c = sim.c
@@ -219,9 +236,50 @@ def main():
     sim.run_to_frame(base + 14)
     bad += check("menu after the table", sim.screen()[90:, :], with_bar(menu, bar, 1)[90:, :])
 
-    # Start game: Up (item 0), RETURN
+    # Sound: Down x2 (item 3), RETURN: off; again: on.  PREF_SOUND is where the game reads it
+    m = sim.c.m
+    assert m[0x0AFC] == 0 and m[0x0AFF] == 0xA5 and list(m[0x0AF8:0x0AFC]) == [0x61, 0x42, 0x49, 0x62], "defaults"
+    for n, want in enumerate((2, 1, 0)):
+        base = sim.frame
+        sim.script = [(base + 3, {K_DOWN}), (base + 6, set()), (base + 9, {K_DOWN}), (base + 12, set()),
+                      (base + 15, {K_RET}), (base + 18, set())]
+        if n:
+            sim.script = [(base + 3, {K_RET}), (base + 6, set())]
+        sim.run_to_frame(base + 40)
+        bad += check(f"sound item: state {want}", sim.screen()[90:, :],
+                     with_bar(with_state(menu_on, want), bar, 3)[90:, :])
+        if m[0x0AFC] != want:
+            print("  PREF_SOUND", m[0x0AFC], "want", want)
+            bad += 1
+
+    # Controls: Down (item 4), RETURN, then A S D F: the keys the game reads
     base = sim.frame
-    sim.script = [(base + 3, {K_UP}), (base + 6, set()), (base + 9, {K_RET})]
+    sim.script = [(base + 3, {K_DOWN}), (base + 6, set()), (base + 9, {K_RET}), (base + 12, set())]
+    sim.run_to_frame(base + 30)
+    scr = sim.screen()
+    print(f"  controls screen: {int(scr.sum())} black pixels")
+    bad += 0 if 500 < int(scr.sum()) < 20000 else 1
+    base = sim.frame
+    sim.script = []
+    for i, k in enumerate((0x41, 0x51, 0x32, 0x43)):
+        sim.script += [(base + 6 + 12 * i, {k}), (base + 10 + 12 * i, set())]
+    sim.run_to_frame(base + 80)
+    if list(m[0x0AF8:0x0AFC]) != [0x41, 0x51, 0x32, 0x43] or m[0x0AFF] != 0xA5:
+        print("  keys", [hex(x) for x in m[0x0AF8:0x0AFC]], "FAIL")
+        bad += 1
+    else:
+        print("  keys A S D F stored: ok")
+    sim.run_to_frame(sim.frame + 20)
+    bad += check("menu after Controls, bar on item 4", sim.screen()[90:, :], with_bar(menu, bar, 4)[90:, :])
+
+    sv = sim.saved
+    ok = sv is not None and len(sv) == 1128 and list(sv[1120:1125]) == [0x41, 0x51, 0x32, 0x43, 0] and sv[1127] == 0xA5
+    print("  preferences saved with the scores:", "ok" if ok else f"FAIL {None if sv is None else (len(sv), list(sv[1120:]))}")
+    bad += 0 if ok else 1
+
+    # Start game: Down (item 0 again), RETURN
+    base = sim.frame
+    sim.script = [(base + 3, {K_DOWN}), (base + 6, set()), (base + 9, {K_RET})]
     try:
         sim.run_to_frame(base + 60)
         print("  start: FAIL no chain")

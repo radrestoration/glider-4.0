@@ -50,6 +50,9 @@ RD_Y:   .res 1
 SVERDONE: .res 1
 IMGKEY: .res 3                  ; sprite data in the slots: image, fade, side
 FADESL: .res 1                  ; LOOP: extra redraw slices while a glider fades in
+CAMVMODE: .res 1                ; core camera.s: 0 pan, 1 half-speed pan, 2 jump (V)
+CAMTOG: .res 1
+VWY:    .res 1                  ; VIEWMGR: the view row it aims at
 SPRKEY: .res 1                  ; the glider image unpacked in SPRTMP, $FF: none (a room build / burning wrote there)
 NEWSPR: .res 1                  ; IRQ: copy the shadow sprite registers
 SPX:    .res 8
@@ -59,7 +62,7 @@ SPEN:   .res 1
 SPT:    .res 2
 KEYPREV: .res 1
 TIMING: .res 1
-LOADT:  .res 2                  ; last room build, 1/100 s
+ROOMON: .res 1                  ; a room is on the screen (0: the fade-in is still to do, no fade-out)
 NAMEBUF: .res 4
 NAMELEN: .res 1
 FX_SH:  .res 1                  ; HAL_PUTCH
@@ -89,6 +92,15 @@ STARTI:
         inx
         cpx #$90
         bne :-
+        ldx #0                  ; PAL or NTSC (sound.s paces its frames by it): the last raster line before line 0
+@w0:    lda $D012               ;   (its low byte) is $37 on PAL (312 lines), $05 / $06 on NTSC (262 / 263)
+@w1:    cmp $D012
+        beq @w1
+        bmi @w0
+        cmp #$20
+        bcs :+
+        inx
+:       stx ISNTSC
         lda #<__BSS_RUN__
         sta SRCP
         lda #>__BSS_RUN__
@@ -198,9 +210,6 @@ HISIZE = __DEC_LOAD__+__DEC_SIZE__-__FARCODE2_LOAD__
         iny
         bne :-
 @hidone:
-        lda #$00                ; zero guard before the room (core.inc)
-        sta ROOMBASE-2
-        sta ROOMBASE-1
         cli
         jmp GAME
 
@@ -213,10 +222,13 @@ GAME:   jsr HAL_TITLE               ; the title (overlay) until a game is starte
 ; redraw slices until it is time for an update; nothing moves while the display is off
 LOOP:
         lda DISPOFF
-        beq :+
+        beq @on
         jsr VIEWMGR             ; after a room build: draw the first view
         jsr SPRITES
         jmp @slice
+@on:    lda ROOMON
+        bne :+
+        jsr FADEIN              ; ... and it is shown: fade it in
 :       lda FRAMES
         sec
         sbc LASTUPD
@@ -251,6 +263,7 @@ STEP:
         lda #0                  ; the objects: restore and redraw them in the shown bitmap
         jmp OBJCALL
 
+LEADV:  .byte 5, 2, 0           ; VIEWMGR: cells of lead per camera mode (a redraw takes ~5 updates)
 SPRCOLS: .byte 0, 0, 1, 1, 0, 0, 0, 0
 DDBANK:  .byte %01, %00         ; $DD00 bits 0-1: bank 2 ($8000), bank 3 ($C000)
 D018V:   .byte $28, $08         ; screen $0800 / $0000 in the bank, bitmap at +$2000
@@ -357,7 +370,10 @@ IRQBODY:
         sta SPCOL+7
         lda #0
         sta NEWSPR
-@done:  rts
+@done:  lda SNDOK               ; sound.s, a window of the room file
+        beq :+
+        jsr SNDWIN+1
+:       rts
 
 ; ===================================================================== keyboard
 ; Z (row 1 col 4), X (row 2 col 7), T (row 2 col 6), R (row 2 col 1): VICE
@@ -393,6 +409,15 @@ KEYS:   lda #%11111011          ; row 2: X, T, R
         lsr
         ora T1
         sta T1                  ; bit 1 = Q down
+        lda #%11110111          ; row 3: V (bit 7)
+        sta CIA1PRA
+        lda CIA1PRB
+        and #%10000000
+        bne :+
+        lda T1
+        ora #%00000100
+        sta T1                  ; bit 2 = V down
+:
         lda KEYPREV             ; just pressed = down now and not before
         eor #$FF
         and T1
@@ -412,6 +437,15 @@ KEYS:   lda #%11111011          ; row 2: X, T, R
         lda PAUSED              ; Q while paused: end the game
         beq :+
         jmp GAMEEND
+:       lda T0
+        and #%00000100
+        beq :+
+        ldx CAMVMODE            ; V: the next vertical camera mode
+        inx
+        cpx #3
+        bcc @vm
+        ldx #0
+@vm:    stx CAMVMODE
 :       lda #0
         sta KEYS_NOW
         lda #%11111110          ; row 0 col 1: RETURN (battery)
@@ -454,33 +488,67 @@ KEYS:   lda #%11111011          ; row 2: X, T, R
         rts
 
 ; ===================================================================== disc (HAL)
-; HAL_LOADING: display and raster IRQ off (the load buffer covers both screens),
-; stopwatch on: CIA2 timer A = 1/100 s at the NTSC clock (1,022,727 Hz), timer B
-; counts its underflows down from $FFFF
+; HAL_LOADING: the room fades out, then display and raster IRQ off (the load buffer covers both screens)
 HAL_LOADING:
+        lda ROOMON
+        beq @off
         lda #0
+        sta ROOMON
+        ldx #0
+:       inx
+        lda FADEC,x
+        jsr FADESTEP
+        cpx #4
+        bne :-
+@off:   lda #0
+        sta $D418               ; (SID volume: sound.s stops with the IRQ)
         sta D01A
         sta SPENA
         lda #$2B
         sta D011
         lda #1
         sta DISPOFF
-        lda #$7F
-        sta CIA2ICR
-        lda #0
-        sta CIA2CRA
-        sta CIA2CRB
-        lda #<(10227-1)
-        sta CIA2TAL
-        lda #>(10227-1)
-        sta CIA2TAH
-        lda #$FF
-        sta CIA2TBL
-        sta CIA2TBH
-        lda #$51                ; B: start, load, count timer A underflows
-        sta CIA2CRB
-        lda #$11                ; A: start, load, continuous
-        sta CIA2CRA
+        rts
+
+; the ink colour of the screens, black -> white: dark grey, grey, light grey (each step a few frames)
+FADEC:  .byte $01, $B1, $C1, $F1, $11
+
+; A = colour of every cell (ink / paper), shown for 3 frames; X kept
+FADESTEP:
+        jsr FILLSCR
+        lda FRAMES
+        clc
+        adc #3
+:       cmp FRAMES
+        bne :-
+        rts
+
+; both screens' 1000 colour bytes := A (sprite pointers are written by HAL_ROOMREADY)
+FILLSCR:
+        ldy #0
+:       sta SCREEN_A,y
+        sta SCREEN_A+$100,y
+        sta SCREEN_A+$200,y
+        sta SCREEN_A+$2E8,y
+        sta SCREEN_B,y
+        sta SCREEN_B+$100,y
+        sta SCREEN_B+$200,y
+        sta SCREEN_B+$2E8,y
+        iny
+        bne :-
+        rts
+
+; the first view of a new room is on the screen: it fades in (sprites off until it is there)
+FADEIN: lda #0
+        sta SPENA
+        ldx #3
+:       lda FADEC,x
+        jsr FADESTEP
+        dex
+        bpl :-
+        lda #1
+        sta ROOMON
+        sta NEWSPR
         rts
 
 ; A = group number -> "G<nn>" to LOADBUF
@@ -514,6 +582,7 @@ OVLCALL:
         stx T6
         lda #0                  ; (as the game's loads: raster IRQ off)
         sta D01A
+        sta ROOMON              ; (the overlay draws its own screen: no room to fade out)
         ldx #2
 :       lda OVLNAME,x
         sta NAMEBUF,x
@@ -615,31 +684,11 @@ LOADFAIL:
         jsr NEWGAME
         jmp LOOP
 
-; the room is built: stopwatch time into the strip, rebuild screens (colours, sprite
+; the room is built: rebuild the screens (colours, sprite
 ; pointers), both views invalid; the main loop redraws and the first flip shows it
 HAL_ROOMREADY:
-        lda #0
-        sta CIA2CRA
-        sta CIA2CRB
-        sec
-        lda #$FF
-        sbc CIA2TBL
-        sta LOADT
-        lda #$FF
-        sbc CIA2TBH
-        sta LOADT+1
-        ldx #0
-        lda #$01                ; ink black (1 bits), paper white
-:       sta SCREEN_A,x
-        sta SCREEN_A+$100,x
-        sta SCREEN_A+$200,x
-        sta SCREEN_A+$2E8,x
-        sta SCREEN_B,x
-        sta SCREEN_B+$100,x
-        sta SCREEN_B+$200,x
-        sta SCREEN_B+$2E8,x
-        inx
-        bne :-
+        lda #$11                ; white on white: FADEIN brings the ink back once the first view is shown
+        jsr FILLSCR
         ldx #5
 :       txa
         clc
@@ -668,58 +717,149 @@ HAL_ROOMREADY:
         lda #2                  ; objects: a new room's picture tables
         jmp OBJCALL
 
-; "nn.ns" in the strip's room field (STRIP_NOROOM): LOADT / 100 seconds, one decimal
-SHOWTIME:
-        lda #<STRIP_ROOMX
-        ldx #>STRIP_ROOMX
-        jsr SETTX
-        lda LOADT
-        sta T0
-        lda LOADT+1
-        sta T1
-        jsr DIV10               ; tenths
-        jsr DIV10               ; whole seconds in T1:T0, tenth in A
-        pha
-        lda T1
-        beq :+
-        lda #99
-        bne :++
-:       lda T0
-        cmp #100
-        bcc :+
-        lda #99
-:       FARCALL PUTNUM
-        lda #'.'
-        jsr HAL_PUTCH
-        pla
-        ora #'0'
-        jsr HAL_PUTCH
-        lda #'s'
-        jmp HAL_PUTCH
-
-; T1:T0 /= 10, A = remainder
-DIV10:  ldx #16
-        lda #0
-:       asl T0
-        rol T1
-        rol
-        cmp #10
-        bcc :+
-        sbc #10
-        inc T0
-:       dex
-        bne :--
-        rts
-
 HAL_PAGE:
         rts
 
-; clean room changed (grease spill line): prototype - both views drawn again
+; the clean room changed (an item taken, grease spilled) at columns CC_COL .. +SW-1, lines Y16 .. +SH-1: those cells
+; are copied from the clean room into both bitmaps at once, where their view shows them (before 2026-11-28 both pictures
+; were drawn again in full, ~95,000 cycles each: a taken clock stayed on the screen for a good while).  A redraw under
+; way is not disturbed: the rows it has still to copy come from the changed clean room anyway.  Temporaries: the vent
+; markers' variables (MK_*, not in use here); DSTP is the destination, MK_P the source, MK_L/MK_R the row's base.
 HAL_REFRESH:
-        lda #$FF
-        sta VIEWX
-        sta VIEWX+1
+        lda SW
+        beq @rts
+        lda SH
+        bne :+
+@rts:   rts
+:
+        lda Y16
+        ldx Y16+1
+        jsr REFROW
+        sta MK_ROW              ; first / last cell row
+        clc
+        lda Y16
+        adc SH
+        tay
+        lda Y16+1
+        adc #0
+        tax
+        tya
+        sec
+        sbc #1
+        bcs :+
+        dex
+:       jsr REFROW
+        sta MK_LAST
+        clc
+        lda CC_COL
+        adc SW
+        sta MK_BV               ; end column + 1
+        lda #1
+        sta MK_B                ; buffer 1, then 0
+@buf:   lda MK_ROW
+        sta MK_TV
+@row:   ldx MK_B
+        lda MK_TV
+        sec
+        sbc VIEWY,x
+        sta MK_T0               ; window row: 1 - 24 shows room cells
+        sec
+        sbc #1
+        cmp #24
+        bcs @nextrow
+        lda MK_T0               ; its bitmap row: BMHI + w + w / 4 pages, (w & 3) * 64
+        lsr
+        lsr
+        clc
+        adc MK_T0
+        adc BMHI,x
+        sta MK_R
+        lda MK_T0
+        and #3
+        lsr
+        ror
+        ror
+        sta MK_L
+        lda MK_TV               ; the clean room's row: ROOMBASE + r * 512
+        asl
+        adc #>ROOMBASE
+        sta MK_END
+        lda CC_COL
+        sta MK_C
+@col:   jsr REFCELL
+@nextcol:
+        inc MK_C
+        lda MK_C
+        cmp MK_BV
+        bcc @col
+@nextrow:
+        lda MK_TV
+        cmp MK_LAST
+        inc MK_TV
+        bcs :+
+        jmp @row
+:       dec MK_B
+        bpl @again
         rts
+@again: jmp @buf
+
+.segment "FARCODE2"             ; (high RAM: main RAM is full)
+; one cell (room row MK_TV, column MK_C) into the bitmap MK_B if its view shows it
+REFCELL:
+        ldx MK_B
+        lda MK_C
+        sec
+        sbc VIEWX,x
+        cmp #40
+        bcs @out
+        asl
+        asl
+        asl
+        sta MK_T1               ; destination = base + (column - VIEWX) * 8
+        lda #0
+        rol
+        sta MK_T0
+        clc
+        lda MK_L
+        adc MK_T1
+        sta DSTP
+        lda MK_R
+        adc MK_T0
+        sta DSTP+1
+        lda MK_C                ; source = row + column * 8 (+ column / 32 pages)
+        asl
+        asl
+        asl
+        sta MK_P
+        lda MK_C
+        lsr
+        lsr
+        lsr
+        lsr
+        lsr
+        clc
+        adc MK_END
+        sta MK_P+1
+        ldy #7
+:       lda (MK_P),y
+        sta (DSTP),y
+        dey
+        bpl :-
+@out:   rts
+REFROW: lsr                     ; A = line low byte, X = high byte -> A = cell row
+        lsr
+        lsr
+        sta MK_T0
+        txa
+        asl
+        asl
+        asl
+        asl
+        asl
+        ora MK_T0
+        rts
+.code
+
 
 ; ===================================================================== view
 ; core CAMX/CAMY = wanted view.  SHOWN's view differs: flip to the hidden buffer if it
@@ -728,20 +868,47 @@ VIEWMGR:
         lda PENDFLIP
         ora RD_ACT
         bne @rts
+        lda CAMTY               ; aim at where a pan will be when this redraw is shown: CAMY moved
+        sec                     ;   towards CAMTY by up to 5 cells (pan) / 2 (half speed), not where
+        sbc CAMY                ;   it is now (it would show late)
+        beq @pv
+        ldx CAMVMODE
+        ldy LEADV,x
+        bcs @dn
+        sty T2                  ; (up: max -lead)
+        clc
+        adc T2
+        bcs @pv0
+        lda #0
+        sec
+        sbc T2
+        jmp @pv
+@pv0:   lda CAMTY
+        sec
+        sbc CAMY
+        jmp @pv
+@dn:    sty T2                  ; (down: min lead)
+        cmp T2
+        bcc @pv
+        lda T2
+@pv:    clc
+        adc CAMY
+        sta VWY
         ldx SHOWN
         lda CAMX
         cmp VIEWX,x
         bne @need
-        lda CAMY
+        lda VWY
         cmp VIEWY,x
-        beq @rts
+        bne @need
+        rts
 @need:  txa
         eor #1
         tax
         lda CAMX
         cmp VIEWX,x
         bne @start
-        lda CAMY
+        lda VWY
         cmp VIEWY,x
         bne @start
         stx SHOWN               ; hidden buffer has it already
@@ -752,7 +919,7 @@ VIEWMGR:
         lda CAMX
         sta RD_X
         sta VIEWX,x
-        lda CAMY
+        lda VWY
         sta RD_Y
         sta VIEWY,x
         lda #0
@@ -761,72 +928,91 @@ VIEWMGR:
         sta RD_ACT
         rts
 
-; one window column of the redraw: room cells (RD_X + col, RD_Y + 1..24) -> bitmap
-; cell rows 1-24.  After column 39: queue the flip with the sprites for that view.
+; 8 stores: the 8 operands at base + 6 * i
+.macro PATCHHI base
+        .repeat 8, I
+        sta base + 6 * I
+        .endrepeat
+.endmacro
+; the same with A + i (A is a multiple of 8, or of 64: no carry)
+.macro PATCHLO base
+        sta base
+        clc
+        .repeat 7, I
+        adc #1
+        sta base + 6 * (I + 1)
+        .endrepeat
+.endmacro
+
+; one window row of the redraw: room cell row RD_Y + 1 + RD_COL (RD_COL = 0 .. 23) from cell column RD_X on -> bitmap cell
+; row RD_COL + 1.  The clean room is in cell rows too (clean.s), so that is 320 bytes in both: COPYROW, in two goes (256,
+; then 64: the operands' high bytes + 1).  After row 23: the objects, and the flip is queued with the sprites for that view.
 SLICE:
         lda RD_ACT
         bne :+
         rts
-:       lda RD_X
-        clc
+:       lda RD_Y                ; source = ROOMBASE + (RD_Y + 1 + RD_COL) * 512 + RD_X * 8
+        sec
         adc RD_COL
-        tax
-        lda RD_Y                ; source = column + (RD_Y+1)*8
+        asl
+        adc #>ROOMBASE
+        sta T1
+        lda RD_X
+        lsr
+        lsr
+        lsr
+        lsr
+        lsr
+        clc
+        adc T1
+        sta T1
+        lda RD_X
+        asl
+        asl
+        asl
+        sta T0                  ; (a multiple of 8: the 8 operands' low bytes are this + 0 .. 7)
+        lda RD_COL              ; destination = bitmap + (RD_COL + 1) * 320 = (k + k / 4) * 256 + (k & 3) * 64
         clc
         adc #1
-        sta T0
-        lda #0
-        asl T0
-        rol
-        asl T0
-        rol
-        asl T0
-        rol
-        sta T1
+        sta T2
+        lsr
+        lsr
         clc
-        lda VCOLLO,x
-        adc T0
-        sta SRCP
-        lda VCOLHI,x
-        adc T1
-        sta SRCP+1
-        lda RD_COL              ; destination = bitmap + 320 + col*8
-        asl
-        asl
-        sta DSTP
-        lda #0
-        rol
-        sta DSTP+1
-        asl DSTP
-        rol DSTP+1
-        clc
-        lda DSTP
-        adc #<320
-        sta DSTP
+        adc T2
         ldx RD_BUF
-        lda DSTP+1
-        adc #>320
         adc BMHI,x
         sta DSTP+1
-        ldy #0                  ; Y runs 0-191 through the source column; DSTP moves
-        ldx #24                 ;   by 320-8 per cell so (DSTP),Y lands in that cell
-@cell:  .repeat 8
-        lda (SRCP),y
-        sta (DSTP),y
-        iny
-        .endrepeat
-        clc
-        lda DSTP
-        adc #<312
-        sta DSTP
+        lda T2
+        and #3
+        lsr
+        ror
+        ror
+        sta T2
+        lda T0                  ; patch the 8 pairs of COPYROW (operands 6 bytes apart): low bytes + 0 .. 7, high bytes
+        PATCHLO CRL+1
+        lda T2
+        PATCHLO CRL+4
+        lda T1
+        PATCHHI CRL+2
         lda DSTP+1
-        adc #>312
-        sta DSTP+1
-        dex
-        bne @cell
+        PATCHHI CRL+5
+        lda #0                  ; the first 256 bytes: X runs round to 0
+        sta CRLIM+1
+        jsr COPYROW
+        lda T1                  ; the last 64: the next page of both
+        clc
+        adc #1
+        PATCHHI CRL+2
+        lda DSTP+1
+        clc
+        adc #1
+        PATCHHI CRL+5
+        lda #64
+        sta CRLIM+1
+        jsr COPYROW
         inc RD_COL
         lda RD_COL
-        cmp #40
+        cmp #24
         bne @rts
         lda #0
         sta RD_ACT
@@ -839,14 +1025,28 @@ SLICE:
         sta PENDFLIP
 @rts:   rts
 
-; strip text changed: add the build time, copy the image into cell row 0 of both
+; 8 bytes a round, X = the offset; the operands of the 8 lda / sta are patched by SLICE.  11 cycles a byte.
+COPYROW:
+        ldx #0
+CRL:    .repeat 8
+        lda $FFFF,x             ; (patched) the clean room
+        sta $FFFF,x             ; (patched) the bitmap
+        .endrepeat
+        txa
+        clc
+        adc #8
+        tax
+CRLIM:  cpx #0                  ; (patched) 0: 256 bytes, 64
+        bne CRL
+        rts
+
+; strip text changed: copy the image into cell row 0 of both
 ; bitmaps (the strip does not depend on the view)
 STRIPCOPY:
         lda STRIPVER
         cmp SVERDONE
         beq @rts
         sta SVERDONE
-        jsr SHOWTIME            ; prototype: last room build time stays in the strip
         ldx #0
 :       lda STRIPIMG,x
         sta BITMAP_A,x
@@ -1097,7 +1297,7 @@ HAL_PUTCH:
         sec
         sbc #32
         bcc @out
-        cmp #100                ; 32-131 (font.py FIRST..LAST)
+        cmp #94                 ; 32-125 (font.py FIRST..LAST)
         bcc :+
 @out:   rts
 :       tax
@@ -1185,6 +1385,7 @@ HAL_PUTCH:
 :       rts
 
 ; ===================================================================== shared core
+.include "clean.s"
 .include "rooms.s"
 .include "logic.s"
 .include "camera.s"
@@ -1192,16 +1393,21 @@ HAL_PUTCH:
 .include "pickups.s"
 .include "cycles.s"
 .include "anim.s"
+.define LZSEG "DEC"
 .include "lzsa2.s"
+.undefine LZSEG
 .include "objects.s"
 .include "burn.s"
 .include "mirror.s"
+.include "marks.s"             ; (core) vent markers, then their C64 half
+.include "markhal.s"
+.include "sound.s"             ; (a window of the room files, as the markers)
 PLAYERNAME = $02A7              ; playerName for the high scores (length, 24): KERNAL-free RAM, kept all session
 .include "ovl.s"
 
 .segment "RODATA"
 FONTD:  .incbin "FONT"          ; build/data/FONT (tools/font.py): rows, then widths
-FONTW = FONTD + 800
+FONTW = FONTD + 752
 
 ; sprite data: loaded with the program at $3100 (where the room goes), copied by START
 ; to $D000 (RAM under the I/O area) - link.cfg SPRSRC

@@ -166,10 +166,15 @@ def title_test(sim):
     ok("files", sim.loads[:3] == ["OVL", "TSPR", "TMENU"], sim.loads)
     for _ in range(40):                                   # the flyers come in
         to(sim, "OVL::LOOP")
-    check("menu, item 1", sim.displayed(), menu_model(sim, 0))
+    check("menu, item 1", sim.displayed(8), menu_model(sim, 0))
+    bad = 0
+    for k in range(900):                                  # every pass for a while: the two cross and overlap
+        to(sim, "OVL::LOOP")
+        bad += (sim.displayed(8) != menu_model(sim, 0)).any()
+    ok("flyers over 900 passes (overlaps too)", bad == 0, f"{bad} passes differ")
     press(sim, [CRSR])
     ok("CRSR DOWN", sim.b("OVL::MSEL") == 1, sim.b("OVL::MSEL"))
-    check("menu, item 2", sim.displayed(), menu_model(sim, 1))
+    check("menu, item 2", sim.displayed(8), menu_model(sim, 1))
     press(sim, [CRSR, LSHIFT])
     ok("SHIFT + CRSR", sim.b("OVL::MSEL") == 0, sim.b("OVL::MSEL"))
     press(sim, joy=2)
@@ -178,17 +183,18 @@ def title_test(sim):
     press(sim, joy=1)
     ok("joystick up", sim.b("OVL::MSEL") == 1, sim.b("OVL::MSEL"))
     press(sim, joy=2)
-    check("menu, item 3", sim.displayed(), menu_model(sim, 2))
+    check("menu, item 3", sim.displayed(8), menu_model(sim, 2))
     # how to play: four pages, SPACE on each, back to the menu
     to(sim, "OVL::ANYKEY", [RET])
     for k in range(4):
         if k:
             to(sim, "OVL::ANYKEY")
         frames(sim, 2)
-        check(f"help page {k + 1}", sim.displayed(), HELP[k])
+        check(f"help page {k + 1}", sim.displayed(8), HELP[k])
         frames(sim, 3, [SPACE])
     to(sim, "OVL::LOOP")
     ok("back to the menu", sim.b("OVL::MSEL") == 2)
+    check("menu after the help", sim.displayed(8), menu_model(sim, 2))
     to(sim, "OVL::LOOP")                                  # (keys up: the menu acts on a key going down)
     to(sim, "OVL::LOOP")
     to(sim, "OVL::ANYKEY", [RET])                         # again: RUN/STOP leaves at page 1
@@ -200,7 +206,7 @@ def title_test(sim):
     to(sim, "OVL::ANYKEY", [RET])
     frames(sim, 2)
     tab = open(os.path.join(B, "data", "SCORES"), "rb").read()
-    check("high scores", sim.displayed(), table_model(tab, 99))
+    check("high scores", sim.displayed(8), table_model(tab, 99))
     frames(sim, 3, [SPACE])
     to(sim, "OVL::LOOP")
 
@@ -230,7 +236,7 @@ def gameover_test(sim):
         sc = [r[0] for r in rows]
         ok("still sorted", sc == sorted(sc, reverse=True))
         frames(sim, 2)
-        check("table", sim.displayed(), table_model(tab, mine[0][0] if mine else 99))
+        check("table", sim.displayed(8), table_model(tab, mine[0][0] if mine else 99))
         ok("player name kept", bytes(m[0x2A7:0x2A7 + 4]) == b"\x03Zed")
     to(sim, "OVL::LOOP", [RET])
     ok("back to the title", True)
@@ -266,7 +272,7 @@ def closing_test(sim):
         i = sim.b("OVL::CL_I")
         top = max(top, i)
         if i in want_frames and not sim.b("OVL::BOLTON"):
-            check(f"frame {i}", sim.displayed(), model(i))
+            check(f"frame {i}", sim.displayed(8), model(i))
             seen.add(i)
         if i >= 200:
             break

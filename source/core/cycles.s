@@ -80,6 +80,7 @@ BUILDCODE
 ; ---------------------------------------------------------------- set-up (room build)
 ; after the record and the room's art: read the cycle block (LOADBUF, the group file)
 CYINIT_R:
+        SOUNDROOM               ; (C64: the room file's sound window)
         lda #0
         sta BANDON              ; bandBorne := FALSE (ExtractEventRects)
         sta FLTT                ; floatPoints.out := FALSE
@@ -118,8 +119,13 @@ CYINIT_R:
         sta WINOPEN
         pla
         lsr
+        pha
         and #1
         sta MIRROR
+        pla
+        lsr
+        and #1
+        STORMFLAG               ; (BBC: sta HASWIN: the room has a window)
         ldy #11
 :       lda (SRC),y
         sta MIRL-4,y
@@ -195,7 +201,8 @@ CYINIT_R:
         ldx CYI
         inx
         jmp @obj
-@done:  jmp CYDRAWLIST
+@done:  STORMSTART              ; (BBC: the lightning's first flash)
+        jmp CYDRAWLIST
 
 ; X = slot, A = kind: the kind's starting state
 CYSETUP:
@@ -385,7 +392,9 @@ CYMOVE:
 :       cmp #K_BALL
         bne :+
         jsr FALL
-        jsr BOUNCE
+        bcc @nb
+        SOUND 4                 ; Bounce
+@nb:    jsr BOUNCE
         jmp @next
 :       cmp #K_FISH
         bne :+
@@ -425,6 +434,7 @@ MOVEOUTLET:
         sta CY_POSL,x
         lda GTICK+1
         sta CY_POSH,x
+        SOUND 24                ; Zap
         lda #1                  ; eventKind[tiedTo, 1] := 1
         sta RECORD+R_EV+10,y
         jmp @flip
@@ -459,6 +469,7 @@ MOVEGREASE:
         jsr EVX
         lda RECORD+R_EV,y       ; spillIt set it to ignoreIt: start sliding
         bne @run
+        SOUND 14                ; Grease Spill
         lda #E_SLIDE
         sta RECORD+R_EV,y
         lda #1
@@ -590,6 +601,7 @@ MOVEDRIP:
         jsr ACCEL
         jsr OVERRESET
         bcc @move
+        SOUND 7                 ; Drip
         lda #0                  ; landed: back to the tap
         sta CY_VELL,x
         sta CY_VELH,x
@@ -604,6 +616,7 @@ MOVETOAST:
         bne @fly
         jsr WAITED              ; in the toaster: TickCount > reset -> up again
         bcc @rts
+        SOUND 23                ; Toast Launch
         lda #60
         sta CY_IMG,x
 @rts:   rts
@@ -617,6 +630,7 @@ MOVETOAST:
         sta CY_IMG,x
 :       jsr FALL
         bcc :+
+        SOUND 22                ; Toast Land
         lda #0                  ; landed: phase 0 (hidden), reset := TickCount + extra
         sta CY_IMG,x
 :       jmp BOUNCE
@@ -649,6 +663,7 @@ MOVEFISH:
         sta CY_IMG,x
         jsr FALL
         bcc :+
+        SOUND 7
         lda #0
         sta CY_IMG,x
 :       jmp BOUNCE
@@ -770,6 +785,7 @@ MOVETEA:
         sta CYW+1
         jsr TICKPAST
         bcc @rts
+        SOUND 25                ; Teapot Whistle (each update of the steam: it plays once)
         jsr EVX
         lda #E_STEAM            ; eventKind := steamIt while phase 1..10
         sta RECORD+R_EV,y
@@ -928,6 +944,7 @@ COLLIDE3:
         beq :+
         lda #1
 :       sta PHASE
+        SOUND 8                 ; Yeow!
         lda #M_BURN
         sta MODE
         clc                     ; timeStamp := TickCount + 300
@@ -949,7 +966,8 @@ COLLIDE3:
         lda RECORD+R_EV+10,x    ; only while it sparks
         ora RECORD+R_EV+11,x
         beq @rts
-        jmp CRASH
+        SOUND 24
+        jmp CRASH2
 @slide: cmp #E_SLIDE
         bne @spill
         sec                     ; tempInt := eventRect.top - touchRect.bottom + 1
@@ -994,7 +1012,28 @@ COLLIDE3:
         bne @shred
         jmp TOGGLEIT
 @shred: cmp #E_SHRED
+        beq @doshred
+.ifdef HAS_SOUND
+        cmp #E_PLAY             ; playIt: the guitar sounds, at most every 120 ticks
         bne @rts2
+        lda RECORD+R_EV+10,x
+        sta CYW
+        lda RECORD+R_EV+11,x
+        sta CYW+1
+        jsr TICKPAST
+        bcc @rts2
+        SOUND 15                ; Guitar Strum
+        clc
+        lda GTICK
+        adc #120
+        sta RECORD+R_EV+10,x
+        lda GTICK+1
+        adc #0
+        sta RECORD+R_EV+11,x
+.endif
+@rts3:  rts
+@doshred:
+        SOUND 20                ; Shred (only the start: the Mac starts it every update of the shredding)
         lda #M_SHRED            ; shredIt: destRect.top := eventRect.bottom, height 0,
         sta MODE                ;   left := eventRect.left + 12, phase 0
         lda RECORD+R_EV+8,x
@@ -1048,6 +1087,7 @@ TOGGLEIT:
         lda GTICK+1
         adc #0
         sta TOGTIME+1,y
+        SOUND 3                 ; Blower On (the Mac: Click, and Blower On for a fan switched on)
         lda RECORD+R_EV+10,x    ; eventKind[who, 1] = linked object number (1-based)
         beq @no
         cmp #17

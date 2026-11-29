@@ -32,6 +32,7 @@ NEWGAME:
 
 ; ResetGlider (G-PlayUtils.p 1437)
 RESETGLIDER:
+        SOUND 2                 ; Beam In
         lda #M_FADEIN
         sta MODE
         lda #0
@@ -279,7 +280,8 @@ TRANSPORT:
         jmp GAMEEND
 :
         jsr BUILDROOM
-@place: lda RECORD+R_DUCTX
+@place: SOUND 16                ; Hey! (after the build: sound and a disc load do not mix)
+        lda RECORD+R_DUCTX
         sta GX
         lda RECORD+R_DUCTX+1
         sta GX+1
@@ -354,6 +356,7 @@ BUILDROOM:
         FARCALL ANINIT          ; darts, copters, balloons
         FARCALL MAKESTRIP
         jsr HAL_ROOMREADY
+        SOUNDMUSIC              ; (ReadyRoom: DoTheMusic)
         FARRESTORE              ; (LIGHTON calls this from far code: NEARCALL)
         rts
 
@@ -464,8 +467,10 @@ BACKGROUND:
         sta Y16
         sta Y16+1
         sta SRCY
+        BGFIRST                 ; (BBC: the background's first half unpacked to BGSRC)
 BG_BLK:   lda #BGBANK
         jsr HAL_PAGE
+        BGSWITCH                ; (BBC: at the block where the second half starts)
         ldy SRCY
         ldx #0
         stx ENDX
@@ -490,6 +495,11 @@ BG_BLK:   lda #BGBANK
 BG_SCAT:  lda #0
         sta CC_COL
 BG_SC:    ldx CC_COL
+.ifdef CLEAN_ROWS
+        lda Y16                 ; (a multiple of 8: line 0 of the cell)
+        ldy Y16+1
+        jsr CELLP
+.else
         lda VCOLBANK,x
         jsr HAL_PAGE
         clc
@@ -499,6 +509,7 @@ BG_SC:    ldx CC_COL
         lda VCOLHI,x
         adc Y16+1
         sta DP+1
+.endif
         ldy SRCIDX,x
         lda BGROWS,y
         ldx #0
@@ -547,6 +558,34 @@ BG_SC:    ldx CC_COL
 
 ; all room bytes black (lines 342-343 white), for lights-out rooms and missing art
 FILLBLACK:
+.ifdef CLEAN_ROWS
+        lda #<ROOMBASE
+        sta DP
+        lda #>ROOMBASE
+        sta DP+1
+        ldx #43*2               ; every byte black
+        lda #$FF
+        ldy #0
+:       sta (DP),y
+        iny
+        bne :-
+        inc DP+1
+        dex
+        bne :-
+        ldx #0                  ; lines 342-343 white: lines 6 and 7 of the last cell row
+@w:     lda #<342
+        ldy #>342
+        jsr CELLP               ; A = 6
+        tay
+        lda #0
+        sta (DP),y
+        iny
+        sta (DP),y
+        inx
+        cpx #64
+        bne @w
+        rts
+.else
         ldx #0
 @c:     lda VCOLBANK,x
         jsr HAL_PAGE
@@ -573,6 +612,7 @@ FILLBLACK:
         cpx #64
         bne @c
         rts
+.endif
 
 BUILDCODE
 ; X = offset of the overlay pointer in RECORD (3 bytes, from the start of the group file)
@@ -589,23 +629,37 @@ OVERLAY_R:
         sta SRC+1
         lda #0
         sta CC_COL
-@col:   ldx CC_COL
+@col:
+.ifdef CLEAN_ROWS
+        lda #0                  ; C64 (cell rows): a run is decoded in RUNBUF, then written to the room; Y16 = its line
+        sta Y16
+        sta Y16+1
+.else
+        ldx CC_COL
         lda VCOLBANK,x
         jsr HAL_PAGE
         lda VCOLLO,x
         sta DP
         lda VCOLHI,x
         sta DP+1
+.endif
 @run:   ldy #0
         lda (SRC),y             ; skip
         cmp #255
         bne :+
         jmp @next
 :       clc
+.ifdef CLEAN_ROWS
+        adc Y16
+        sta Y16
+        bcc :+
+        inc Y16+1
+.else
         adc DP
         sta DP
         bcc :+
         inc DP+1
+.endif
 :       iny
         lda (SRC),y             ; len
         sta CNT
@@ -613,6 +667,9 @@ OVERLAY_R:
         jsr ADDSRC
         lda CNT
         beq @run
+.ifdef CLEAN_ROWS
+        jsr OVL_START           ; RUNBUF: the two bytes above the run, DP = RUNBUF + 2
+.endif
 @seg:   sec                     ; P2 = DP - 2
         lda DP
         sbc #2
@@ -669,6 +726,32 @@ OVERLAY_R:
         sbc CNT
         sta CNT
         bne @seg
+.ifdef CLEAN_ROWS
+        lda DP                  ; the run is RUNBUF + 2 .. DP: into the room
+        sec
+        sbc #2
+        sta SH
+        lda SRC                 ; (the stream's pointer waits in P2)
+        sta P2
+        lda SRC+1
+        sta P2+1
+        lda #<(RUNBUF+2)
+        sta SRC
+        lda #>(RUNBUF+2)
+        sta SRC+1
+        jsr PUTCOL
+        lda P2
+        sta SRC
+        lda P2+1
+        sta SRC+1
+        clc                     ; the next run starts after this one
+        lda Y16
+        adc SH
+        sta Y16
+        bcc :+
+        inc Y16+1
+:
+.endif
         jmp @run
 @next:  lda #1
         jsr ADDSRC
@@ -678,6 +761,49 @@ OVERLAY_R:
         beq :+
         jmp @col
 :       rts
+
+.ifdef CLEAN_ROWS
+; the run about to be decoded starts at line Y16 of column CC_COL: RUNBUF = the final bytes of the two lines above it (0
+; above the room), DP = RUNBUF + 2, where the run goes (it is XORed with the byte two lines up, which this way is two
+; bytes back in RUNBUF too)
+OVL_START:
+        lda #0
+        sta RUNBUF
+        sta RUNBUF+1
+        lda Y16+1
+        bne @two
+        lda Y16
+        beq @rts                ; line 0
+        cmp #1
+        beq @one                ; line 1: only line 0 is there
+@two:   sec                     ; line Y16 - 2
+        lda Y16
+        sbc #2
+        pha
+        lda Y16+1
+        sbc #0
+        tay
+        pla
+        ldx CC_COL
+        jsr GETCLEAN
+        sta RUNBUF
+@one:   sec                     ; line Y16 - 1
+        lda Y16
+        sbc #1
+        pha
+        lda Y16+1
+        sbc #0
+        tay
+        pla
+        ldx CC_COL
+        jsr GETCLEAN
+        sta RUNBUF+1
+@rts:   lda #<(RUNBUF+2)        ; (last: CELLP uses DP)
+        sta DP
+        lda #>(RUNBUF+2)
+        sta DP+1
+        rts
+.endif
 
 ; SRC += 1 (changes Z: test a loaded byte before calling, or reload it after)
 ENDBUILDCODE
@@ -743,7 +869,11 @@ ITEMS_R:
         bne @skip
         lda SW
         sta CJ
-@c:     ldx CC_COL
+@c:
+.ifdef CLEAN_ROWS
+        jsr PUTCOL
+.else
+        ldx CC_COL
         lda VCOLBANK,x
         jsr HAL_PAGE
         clc
@@ -759,6 +889,7 @@ ITEMS_R:
         iny
         cpy SH
         bne :-
+.endif
         jsr ADDSH
         inc CC_COL
         dec CJ
@@ -962,7 +1093,9 @@ SETTX:  sta TX
 
 ; LINE_X0 .. LINE_X1 (pixels, inclusive), lines LINE_Y and LINE_Y + 1: black into the
 ; clean room (the grease spill: PenSize(2, 2) into offVirginMap), then HAL_REFRESH.
-; Pages the room banks: main RAM code.
+; Pages the room banks: main RAM code (the BBC: it must not run from bank 5 while another bank is paged -
+; a spill line in the left half of a room crashed; found by the soak test 2026-11-27).
+.code
 HLINE2:
         lda LINE_X0+1           ; clip to the room: 0 .. 511
         bpl :+
@@ -1007,7 +1140,26 @@ HLINE2:
         lda LMASK,y
         and T0
         sta T0
-:       lda VCOLBANK,x
+:
+.ifdef CLEAN_ROWS
+        lda LINE_Y              ; the two lines: in one cell, or the last of one and the first of the next row's
+        ldy LINE_Y+1
+        jsr CELLP               ; (X = the column)
+        tay
+        lda (DP),y
+        ora T0
+        sta (DP),y
+        iny
+        cpy #8
+        bne :+
+        inc DP+1
+        inc DP+1
+        ldy #0
+:       lda (DP),y
+        ora T0
+        sta (DP),y
+.else
+        lda VCOLBANK,x
         jsr HAL_PAGE
         clc
         lda VCOLLO,x
@@ -1024,6 +1176,7 @@ HLINE2:
         lda (DP),y
         ora T0
         sta (DP),y
+.endif
         lda CC_COL
         cmp T2
         beq :+
