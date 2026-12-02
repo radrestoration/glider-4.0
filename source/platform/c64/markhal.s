@@ -1,5 +1,5 @@
 ; ===================================================================== vent markers (C64)
-; The code (core marks.s with this file, markhal.s) is a window of the room file at MARKWIN ($9C00, above the enemies' code), in every room but those with a mirror (their window is full: mirror.s).  OB_MARK (objects.s) calls it after the software objects are drawn
+; The code (core marks.s with this file, markhal.s) is a window of the room file at MARKWIN (platform.inc: the top of the play-time window, where a mirror room has the mirror), in every room but those with a mirror.  OB_MARK (objects.s) calls it after the software objects are drawn
 ; into a bitmap - the shown one every update, a fresh one when its view is done - so a marker is simply
 ; stamped over its cells again each time: nothing is erased (a new view is drawn from the clean room).
 

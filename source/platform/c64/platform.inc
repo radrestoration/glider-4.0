@@ -23,7 +23,6 @@
 ;                group file over it; screens + sprite slots are rebuilt afterwards
 WIN_COLS = 40
 WIN_ROWS = 25
-STRIP_LINES = 8
 ROOMBASE = $3100                ; the clean room in CELL ROWS (CLEAN_ROWS): cell (row r, column c) = its 8 lines at
 CLEAN_ROWS = 1                  ;   ROOMBASE + r * 512 + c * 8 - the bitmap's own layout, so a window row is one block
                                 ;   copy (main.s SLICE).  43 rows x 64 cells x 8 = 22,016 bytes: $3100-$86FF
@@ -49,13 +48,17 @@ ROOMSPERFILE = 1                ; one file per room: its play-time data (items, 
                                 ; out by tools/c64_assets.py at $8D80-$9FFF of the load buffer, the stretch that
                                 ; the screens, sprite slots and bitmap A leave alone, so it stays after the build
 ANIM_IO = 1                     ; the enemies' code (core anim.s) comes with the room file of a room with enemies
-ANWIN   = $9800                 ; ... at this address of the play-time window (file offset $1000, 2 KB)
-MIRCACHE = $9160                ; a room with a mirror (none has enemies too; its data must end below here):
-                                ;   the reflection pre-shifted to 8 shifts (8 x 280 bytes, filled at run time)
-MIRCOLM = $9A20                 ;   (written by tools/c64_assets.py) 80 clip masks: byte column -8 .. 71
-MIRWIN  = $9A70                 ;   mirror.s (build/c64/MIRWIN.bin), to $9FFF
+; The code modules sit at fixed places in the play-time window ($8D80-$9FFF, stacked from the top: the sound engine,
+; the mirror or the vent markers, the enemies, the lightning); the room's data (items, cycle block, pictures, the
+; lightning's bolts, the sound scripts) fills the rest, the gaps of the modules a room does not have included
+; (tools/c64_assets.py room_window).
+LIGHTWIN = $9148                ; storm.s (build/c64/LIGHTWIN.bin): a room with a window, to $93D7 (656 bytes)
+ANWIN   = $93D8                 ; the enemies: a jump table, then the code, to $97A7 (976 bytes)
+MIRCACHE = $97A8                ; a room with a mirror: the reflection at its pixel shift (280 bytes, filled at run time)
+MIRCOLM = $98C0                 ;   (written by tools/c64_assets.py) 80 clip masks: byte column -8 .. 71
+MIRWIN  = $9910                 ;   mirror.s (build/c64/MIRWIN.bin), to $9E9E (1423 bytes)
 MARK_WIN = 1                    ; vent markers (core marks.s + markhal.s): a window of every room file without a mirror,
-MARKWIN = $9C00                 ;   at $9C00 (above the enemies' code), 1 KB (build/c64/MARKWIN.bin)
+MARKWIN = $9D3F                 ;   where the mirror would be (build/c64/MARKWIN.bin), to $9E9E (352 bytes)
 
 ; no banks: far / near calls are plain calls (BBC: platform/bbc/platform.inc)
 .macro FARCALL target
@@ -101,23 +104,19 @@ CIA1DDRA = $DC02
 CIA1DDRB = $DC03
 CIA1ICR = $DC0D
 CIA2PRA = $DD00
-CIA2TAL = $DD04
-CIA2TAH = $DD05
-CIA2TBL = $DD06
-CIA2TBH = $DD07
 CIA2ICR = $DD0D
-CIA2CRA = $DD0E
-CIA2CRB = $DD0F
 SPRTMP  = $C600                 ; under the I/O area: 256 bytes, an unpacked glider image (main.s UNSPR); the object code ends below
+ITEMS_SPLIT = 1                 ; the items block of a room file has the headers + 'without' bytes only (the 'with' bytes, which
+                                ;   only the room build needs, follow the dark overlay: core rooms.s ITEMS_R)
 BUILD_WIN = 1                   ; OVERLAY / ITEMS / CYINIT (room build only) come with the room file ...
 BUILDWIN = $B800                ; ... at this address (file offset $3000; 2 KB to the end of the load buffer)
 
 ; SOUND n: a sound effect (the Mac's DoTheSound(n)): only the sounds that fit the room files' sound window
 ; (sound.s, tools/c64_sound.py -> build/c64/sound_ids.inc SNDC_n); the others assemble to nothing
 .include "sound_ids.inc"
-SNDWIN  = $9D80                 ; sound.s in every room file without a mirror (link.cfg SNDMEM)
+SNDWIN  = $9E9F                 ; sound.s: the engine (to SNDTAB), in every room file (link.cfg SNDMEM), the room's table after it, to $9FFF
+SNDTAB  = $9FC7                 ; the room's table: a word per sound id (the script - 1), written by tools/c64_assets.py (STAB)
 SNDNEW  = $8C                   ; (zero page above the linker's: link.cfg ZP) the sound asked for, 0 = none
-SNDOK   = $8D                   ; the room's file has the sound window (sound.s SNDROOM)
 ISNTSC  = $8E                   ; START: 1 = NTSC (60 IRQs a second: the engine skips 1 in 6)
 .macro SOUND n
 .ifdef .ident(.sprintf("SNDC_%d", n))
@@ -136,15 +135,24 @@ ISNTSC  = $8E                   ; START: 1 = NTSC (60 IRQs a second: the engine 
 .endmacro
 .macro BGSWITCH
 .endmacro
-.macro SOUNDMUSIC
+.macro SOUNDMUSIC               ; (the room built: the Mac's DoTheMusic; low priority, sound.s)
+        SOUND 29
 .endmacro
-.macro STORMFLAG
+; BONUSBOX: the Mac's "Time Bonus = n" box (tbbox.s, in the room file's build window at $BF40; no strip message)
+.macro BONUSBOX
+        jsr TBBOX
 .endmacro
-.macro STORMSTART
+.macro STORMFLAG                ; (storm.s) A = the room has a window
+        sta HASWIN
 .endmacro
-.macro STORMTICK
+.macro STORMSTART               ; (the room build's end) the lightning's vector and first flash
+        jsr STORMSET
 .endmacro
-.macro SOUNDBASS
+.macro STORMTICK                ; (once an update) jmp STORM, or rts in a room without a window
+        jsr STORMV
+.endmacro
+.macro SOUNDBASS                ; (once an update: the Mac's DoTheBass, sndeng.s BASS)
+        jsr SNDBV
 .endmacro
 .macro SOUNDBYTE n
 .if n = 0
@@ -159,7 +167,6 @@ ISNTSC  = $8E                   ; START: 1 = NTSC (60 IRQs a second: the engine 
         lda table,y
         sta SNDNEW
 .endmacro
-; SOUNDROOM (core CYINIT, the room build): is the sound window in this room's file
 ; SOUNDQUIET: wait for the sound to end before a disc access (BBC far7.s QUIET; the C64 needs none)
 .macro SOUNDQUIET
 .endmacro

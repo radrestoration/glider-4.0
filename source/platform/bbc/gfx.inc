@@ -104,10 +104,6 @@ GOBLK:  .res 18
 GO_RANK: .res 1
 GO_I:   .res 1
 GO_K:   .res 1
-.ifdef PLATFORM_C64
 SCBUF:  .res SCLEN
-.else
-SCBUF:  .res SCLEN + 8          ; + the preferences (title.s SCPREF)
-.endif
 .endmacro
 .endif

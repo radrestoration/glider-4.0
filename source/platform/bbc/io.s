@@ -2,7 +2,9 @@
 ; HAL_LOADING: show the shadow buffer while main RAM is the load buffer (main screen
 ; untouched, but the room is about to change anyway)
 HAL_LOADING:
-        FARCALL FADEOUT         ; (bbcmark.s) the old room fades to white
+        FARCALL FADEOUT         ; (far7.s) the old room stays (a wipe / cut follows) or fades to white
+; the shadow buffer shown (a flip queued and waited for); also far7.s BONUSBOX
+SHOWSHADOW:
         lda SHOWN
         bne LOADOK
         lda #1
@@ -29,34 +31,13 @@ LOADOK: rts
 ; loaded so that they end at PACKEND, then unpacked in place (groups, to LOADBUF) or into
 ; bank 7 (backgrounds).  The decoder lives in bank 7 above the backgrounds (file DEC7).
 ; Names ":<d>.G<house><nn>", ":<d>.H<house>", ":<d>.B<n>": d is the drive (side)
-; tools/bbc_assets.py layout() put it on (GDRV / BGDRV).
+; (houses: one file per house file, far7.s HOPEN; backgrounds: drive 0 of every disc)
 PACKEND = $5800                 ; (the last 2 bytes of a packed file: its block's length)
 
-; A = group number -> loaded and unpacked to LOADBUF, unless it is there already (nothing
-; else writes main RAM &3000-&57FF; make_data.py keeps group files within it)
+; A = room - 1 -> its block of the house file, unpacked to LOADBUF (far7.s HROOM), unless it is there already
 HAL_LOADGROUP:
-        cmp CACHEDGRP
-        bne :+
+        FARCALL HROOM
         rts
-:       sta CACHEDGRP
-        pha
-        lda #'G'
-        jsr HNAME
-        pla
-        ldx #'0'
-:       cmp #10
-        bcc :+
-        sbc #10
-        inx
-        bne :-
-:       ora #'0'
-        sta NAMEBUF+6
-        stx NAMEBUF+5
-        lda #13
-        sta NAMEBUF+7
-        ldx #<LOADBUF
-        ldy #>LOADBUF
-        ; fall into PACKLOAD
 
 ; NAMEBUF = a packed file: load it (it ends at PACKEND) and unpack to X/Y.  Bank 7 stays
 ; paged.
@@ -82,16 +63,6 @@ PACKLD: stx DP
         sta SRC+1
         rts
 
-; A = prefix: NAMEBUF := ":<GDRV[HOUSE]>.<A><HOUSE>"
-HNAME:  pha
-        ldx HOUSE
-        lda GDRV,x
-        ora #'0'
-        tax
-        lda HOUSE
-        ora #'0'
-        tay
-        pla
 ; A = prefix, X = drive, Y = number (ASCII): NAMEBUF := ":<X>.<A><Y>" CR
 FNAME:  sta NAMEBUF+3
         stx NAMEBUF+1
@@ -126,6 +97,7 @@ OSLOAD: stx FILEBLK+2
 ; the load buffer, and run.  The room build after it loads everything again.
 HAL_GAMEOVER:
         FARCALL QUIET           ; (far7.s) no sound while the disc is read
+        FARCALL HCLOSE          ; (the house file: gover.s opens it for the scores)
         lda #<GOVNAME
         sta FILEBLK
         lda #>GOVNAME
@@ -143,29 +115,18 @@ HAL_GAMEOVER:
 GOVNAME: .byte "GOVER",13       ; (drive 0: the default drive)
 CMD_TITLE: .byte "RUN TITLE",13
 
-; HAL: A = house file -> its header Hk at HDR (core vars.s); the group cache is stale
+; HAL: A = house file of the chain -> its header at HDR (core vars.s), its room index (far7.s HOPEN)
 HAL_LOADHOUSE:
         sta HOUSE
-        lda #$FF
-        sta CACHEDGRP
-        lda #'H'
-        jsr HNAME
-        ldx #<HDR
-        ldy #>HDR
-        lda #0
-        jmp OSLOAD
+        FARCALL HOPEN
+        rts
 
 ; A = background 0-9 -> its packed file *SRLOADed into bank 7 (BGPACK), unless it is there already.
 HAL_LOADBG:
         cmp CACHEDBG
         beq @rts
         sta CACHEDBG
-        tax
-        lda BGDRV,x
-        ora #'0'
-        sta BGCMD+8
-        txa
-        ora #'0'
+        ora #'0'                ; (every disc has the backgrounds on drive 0)
         sta BGCMD+11
         ldx #<BGCMD
         ldy #>BGCMD

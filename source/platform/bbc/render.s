@@ -1033,6 +1033,7 @@ DRAWALL:
         lda #0
         sta FADE
         FARCALL MARKENTRY       ; (vent markers: under everything else)
+        FARCALL BOLTDRAW        ; (far7.s: the windows' lightning, under the objects as on the Mac)
         lda MIRROR
         beq :+
         jsr MIRRORDRAW
@@ -1081,10 +1082,27 @@ DRAWALL:
         sta SX
         lda GX+1
         sta SX+1
-        lda #<FLOORY            ; shadoDest.top = kFloorVert
+        lda CAMY                ; shadoDest.top = kFloorVert - or, the floor below the window (the height cue,
+        asl                     ;   user 2026-12-01), the window's last 11 lines: CAMY * 8 + 245
+        asl
+        asl
+        clc
+        adc #245
+        sta SY
+        lda #0
+        adc #0
+        sta SY+1
+        cmp #>FLOORY
+        bcc :++
+        bne :+
+        lda SY
+        cmp #<FLOORY
+        bcc :++
+:       lda #<FLOORY
         sta SY
         lda #>FLOORY
         sta SY+1
+:
         lda #G_SHADOW
         ldy ISRIGHT
         bne :+

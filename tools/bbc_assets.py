@@ -33,6 +33,7 @@ the Master's shadow RAM &3000-&57FF (unused: only &5800-&7FFF is the shadow scre
   &3000: per image (frame * 8 + shift) W, addr lo, addr hi, length / 2; images from
   &3080 as in the cache.  The renderer copies one at a time to bank 5 (main.s BURNBUF).
 """
+import json
 import os
 import struct
 import sys
@@ -46,7 +47,9 @@ import render_room as rr  # noqa: E402
 OUT = os.path.join(md.ROOT, "build", "bbc")
 BANK4_COLS = 40
 LOADBUF_MAX = 0x2800            # main RAM &3000-&57FF
-CBASE, SHREDI, CHDR, CACHE_MAX, BAND_IMGS = 0xBF98, 0xBFA8, 0xBFB0, 20, 4   # the most a room needs is 4 + 16
+CBASE, SHREDI, CHDR, CACHE_MAX, BAND_IMGS = 0xBF60, 0xBF70, 0xBF78, 34, 4   # the most a room needs: 4 + 30
+CACHE7 = (0x9D00, 0xA3F0)       # bank 7 pictures: after FAR7's code (+ room for the house files' loader)
+WININFO = 0xA3F0                # bank 7: the window's panes (platform.inc), above FAR7
 ANBASE_SLOT = 14                # CBASE[14]: the room's enemy picture 0 (platform.inc ANBASE)
 # enemies (source/core/anim.s: picture order, and why each is stored at one shift)
 ANIM_PICS = {
@@ -146,12 +149,6 @@ def pack_files():
     os.makedirs(DISC, exist_ok=True)
     for f in os.listdir(DISC):
         os.remove(os.path.join(DISC, f))
-    for k, nr in houses():
-        for g in range((nr + 1) // 2):
-            name = f"G{k}{g:02d}"
-            d = open(os.path.join(OUT, name), "rb").read()
-            # unpacked in place at LOADBUF: the block ends at &5800
-            open(os.path.join(DISC, name), "wb").write(lzsa2.pack(d, LOADBUF_MAX))
     for n in range(10):
         d = open(os.path.join(md.ROOT, "build", "data", f"BG{n}"), "rb").read()
         open(os.path.join(DISC, f"B{n}"), "wb").write(bg_file(d))
@@ -168,7 +165,7 @@ def layout():
     side = {0: [0, 0], 2: [0, 0]}           # sectors, files
     fixed = [RESERVE["GLIDER"], RESERVE["GOVER"], 0x200, size("bbc", "SPR6"),
         0x1700, size("bbc", "BURN"), size("data", "SCORES"), 64, 0x100,   # .., DEC7
-        RESERVE["TITLE"], 0x600, 0x700, 0x700, 0x400,    # TITLE, TMENU, THELP1/2, TSPR
+        RESERVE["TITLE"], 0x600, 0xF00, 0x1500, 0x400,   # TITLE, TMENU, THELP (both pages), TABOUT, TSPR
         0x500, 0xC00]                                    # TCLOSE, TCSPR
     side[0] = [sum(secs(n) for n in fixed), len(fixed)]
     items = []
@@ -237,23 +234,49 @@ def room_images(grp, slot, sheet, masks, base):
     return blk, images, cbase, shredi
 
 
-def room_cache(grp, slot, sheet, masks):
-    """-> (block offset in grp, chunk list bytes) or None: the room's cycle pictures"""
+def panes(win):
+    """G-PlayUtils.p FrameWindow: the lightning's windowRgn = two rectangles (l t r b) from the window's boundRect"""
+    l, t, r, b, is_open = win
+    mid = (b + t) // 2
+    ins = lambda q, dx, dy: (q[0] + dx, q[1] + dy, q[2] - dx, q[3] - dy)
+    base = ins((l, t, r, b), 8, 16)
+    if is_open:
+        top = (base[0], mid - 2, base[2], base[3])
+        dy = 26 - (b - t) // 2
+        top = ins((top[0], top[1] + dy, top[2], top[3] + dy), 10, 10)
+        bot = (base[0], mid + 10, base[2], base[3])
+    else:
+        top = ins((base[0], base[1], base[2], mid + 2), 10, 10)
+        bot = ins((base[0], mid - 2, base[2], base[3]), 10, 10)
+    return top, bot
+
+
+def room_cache(grp, slot, sheet, masks, win=None):
+    """-> (block offset in grp, chunk list bytes) or None: the room's cycle pictures (and its window's panes,
+    for the lightning: bank 7 WININFO)"""
     got = room_images(grp, slot, sheet, masks, BAND_IMGS)
     if got is None:
         return None
     blk, images, cbase, shredi = got
-    if not images:
+    if not images and win is None:
         return None
+    if not images:
+        out = bytearray()
+        top, bot = panes(win)
+        b = struct.pack("<8h", *top, *bot)
+        out.extend(bytes([7, WININFO & 0xFF, WININFO >> 8]) + struct.pack("<H", len(b)) + b)
+        out.append(0)
+        return blk, bytes(out), 0
     assert BAND_IMGS + len(images) <= CACHE_MAX, f"{len(images)} cycle pictures in one room"
     regions = {5: [CACHE5[0], bytearray()], 4: [CACHE4[0], bytearray()]}
     hdr = bytearray()
     place = [None] * len(images)
+    regions = {4: [CACHE4[0], bytearray()], 7: [CACHE7[0], bytearray()]}
     for k in sorted(range(len(images)), key=lambda k: -len(images[k][1])):   # biggest first
         wb, b = images[k]
-        for bank in (4, 5):
+        for bank in (4, 7):
             start, buf = regions[bank]
-            lim = CACHE4[1] if bank == 4 else CACHE5[1]
+            lim = CACHE4[1] if bank == 4 else CACHE7[1]
             if start + len(buf) + len(b) <= lim:
                 place[k] = (bank, start + len(buf))
                 buf += b
@@ -263,16 +286,19 @@ def room_cache(grp, slot, sheet, masks):
     for k, (wb, b) in enumerate(images):
         bank, a = place[k]
         hdr += bytes([wb, bank, a & 0xFF, a >> 8])
-    hdr += bytes(4 * (CACHE_MAX - BAND_IMGS) - len(hdr))
     out = bytearray()
 
     def chunk(bank, addr, b):
         out.extend(bytes([bank, addr & 0xFF, addr >> 8]) + struct.pack("<H", len(b)) + b)
 
     chunk(5, CBASE, bytes(cbase) + bytes(shredi))
-    chunk(5, CHDR + 4 * BAND_IMGS, hdr + bytes(regions[5][1]))
-    if regions[4][1]:
-        chunk(4, CACHE4[0], bytes(regions[4][1]))
+    chunk(5, CHDR + 4 * BAND_IMGS, hdr)
+    for bank in (4, 7):
+        if regions[bank][1]:
+            chunk(bank, regions[bank][0], bytes(regions[bank][1]))
+    if win is not None:
+        top, bot = panes(win)
+        chunk(7, WININFO, struct.pack("<8h", *top, *bot))
     out.append(0)
     return blk, bytes(out), sum(len(b) for _, b in images)
 
@@ -301,12 +327,13 @@ def group_copies():
     for f in os.listdir(OUT):
         if f[:1] == "G" and f[1:].isdigit():
             os.remove(os.path.join(OUT, f))
+    wins = json.load(open(os.path.join(md.ROOT, "build", "data", "windows.json")))
     for k, nr in houses():
         for g in range((nr + 1) // 2):
             name = f"G{k}{g:02d}"
             grp = bytearray(open(os.path.join(md.ROOT, "build", "data", name), "rb").read())
             for slot in range(min(2, nr - 2 * g)):
-                c = room_cache(grp, slot, sheet, masks)
+                c = room_cache(grp, slot, sheet, masks, wins[str(k)][2 * g + slot])
                 if c is None:
                     continue
                 blk, lst, size = c
@@ -318,7 +345,134 @@ def group_copies():
     return worst
 
 
+# ---- every house (2026-12-01): one disc file per house file, rooms read at an offset (io.s / far7.s)
+HOUSES_OUT = os.path.join(OUT, "houses")
+HF_INDEX = 5 * md.MAXROOMS                # per room: offset (3 bytes), length (2) of its packed block
+
+
+def house_name(c, k):
+    """the disc file of chain c's house file k: "H" + chain letter + file number"""
+    return f"H{chr(65 + c)}{k}"
+
+
+ROOMPACKEND = 0x7E00            # a room's packed block is loaded to end here (main screen RAM: not shown during a
+                                #   room build; BGROWS from &7E00) and unpacked to LOADBUF (&3000): the room's data
+                                #   must end by &5800 (it stays while the room is played), its picture list (copied
+                                #   to the banks by the build) may run on past it (io.s HAL_LOADGROUP)
+
+
+def room_block(grp, sheet, masks, win):
+    """a one-room file (make_data --all: record at 0) + its cycle pictures (and panes) -> packed block"""
+    grp = bytearray(grp)
+    assert len(grp) <= LOADBUF_MAX, f"room data {len(grp)} bytes (LOADBUF_MAX {LOADBUF_MAX})"
+    c = room_cache(grp, 0, sheet, masks, win)
+    if c is not None:
+        blk, lst, size = c
+        struct.pack_into("<H", grp, blk + 1, len(grp))
+        grp += lst
+    return lzsa2.pack(bytes(grp), ROOMPACKEND - 0x3000), len(grp)
+
+
+def house_files():
+    """build/bbc/houses/H<c><k>: [the chain's high scores (first file only)] header, room index, packed rooms;
+    houses.json: per chain its name, files and sizes"""
+    art = rr.load_art()
+    sheet, masks = art[128], rr.sprite_masks(art)
+    os.makedirs(HOUSES_OUT, exist_ok=True)
+    for f in os.listdir(HOUSES_OUT):
+        os.remove(os.path.join(HOUSES_OUT, f))
+    src = os.path.join(md.ALL_OUT)
+    info, worst = [], (0, "")
+    for c, hname in enumerate(md.CHAINS):
+        d = os.path.join(src, str(c))
+        names = json.load(open(os.path.join(d, "chain.json")))
+        wins = json.load(open(os.path.join(d, "windows.json")))
+        files = []
+        for k in range(len(names)):
+            hdr = open(os.path.join(d, f"H{k}"), "rb").read()
+            nr = hdr[0]
+            pre = open(os.path.join(d, "SCORES"), "rb").read() if k == 0 else b""
+            base = len(pre) + len(hdr) + HF_INDEX
+            index, body = bytearray(), bytearray()
+            for r in range(nr):
+                blk, size = room_block(open(os.path.join(d, f"R{k}{r:02d}"), "rb").read(), sheet, masks,
+                                       wins[str(k)][r])
+                worst = max(worst, (size, f"{names[k]} room {r + 1}"))
+                off = base + len(body)
+                index += bytes([off & 255, (off >> 8) & 255, off >> 16, len(blk) & 255, len(blk) >> 8])
+                body += blk
+            index += bytes(HF_INDEX - len(index))
+            data = pre + hdr + bytes(index) + bytes(body)
+            open(os.path.join(HOUSES_OUT, house_name(c, k)), "wb").write(data)
+            files.append([house_name(c, k), names[k], len(data)])
+        info.append({"name": hname, "files": files})
+    json.dump(info, open(os.path.join(HOUSES_OUT, "houses.json"), "w"), indent=1)
+    return info, worst
+
+
+# every disc (user 2026-12-01: "Program on every disc"): side 0 the program, the title's and game over's files, the
+# backgrounds, PREFS (FIXED: reserves for the files not built when this runs; make_disc.py checks the real sizes),
+# then whole house chains (The House on disc 1, the others biggest first), each file on whichever side has room
+FIXED = {"!BOOT": 0x100, "TITLE": 0x2200, "GAME": 0x2200, "TMENU": 0xA00, "THELP": 0xF00, "TABOUT": 0x1500,
+         "TSPR": 0x1000, "SPR6": 0x4100, "B5": 0x1B60, "DEC7": 0x200, "BURN": 0x2610, "SND": 0x400, "FAR7": 0x1E00,
+         "BOOTI": 0x200, "PREFS": 0x100, "TCLOSE": 0x500, "TCSPR": 0xC00, "GOVER": 0x1900}   # (SPR6: + SND6)
+
+
+def disc_layout(info=None):
+    """-> [{"side": {0: [names], 2: [names]}, "free": {side: [sectors, files]}}, ...] and per chain (disc number 1..,
+    drive bits: file k on drive 2).  Chains first-fit in that order; a disc's files are put on its two sides by
+    trying every way (a disc holds a few files)"""
+    import itertools
+    if info is None:
+        info = json.load(open(os.path.join(HOUSES_OUT, "houses.json")))
+    used0 = sum(secs(v) for v in FIXED.values()) + sum(
+        secs(os.path.getsize(os.path.join(DISC, f"B{n}"))) for n in range(10))
+    cap = {0: (SIDE_SECTORS - used0, SIDE_FILES - len(FIXED) - 10), 2: (SIDE_SECTORS, SIDE_FILES)}
+
+    def sides(files):
+        """files [(name, size)] -> {name: side} or None: the way that leaves the most room on the fuller side"""
+        best = None
+        for pick in itertools.product((0, 2), repeat=len(files)):
+            use = {sd: [sum(secs(f[1]) for f, p in zip(files, pick) if p == sd),
+                        sum(1 for p in pick if p == sd)] for sd in (0, 2)}
+            if all(use[sd][0] <= cap[sd][0] and use[sd][1] <= cap[sd][1] for sd in (0, 2)):
+                slack = min(cap[sd][0] - use[sd][0] for sd in (0, 2))
+                if best is None or slack > best[0]:
+                    best = (slack, dict(zip([f[0] for f in files], pick)), use)
+        return best
+    discs = []                                  # [chains]
+    order = [0] + sorted(range(1, len(info)), key=lambda c: -sum(f[2] for f in info[c]["files"]))
+    for c in order:
+        for d in discs + [None]:
+            chains = (d or []) + [c]
+            if sides([(f[0], f[2]) for ch in chains for f in info[ch]["files"]]):
+                if d is None:
+                    discs.append(chains)
+                else:
+                    d.append(c)
+                break
+        else:
+            raise ValueError(f"{info[c]['name']} does not fit a disc")
+    out, where = [], {}
+    for i, chains in enumerate(discs):
+        slack, side, use = sides([(f[0], f[2]) for ch in chains for f in info[ch]["files"]])
+        out.append({"side": {sd: [n for n, p in side.items() if p == sd] for sd in (0, 2)},
+                    "free": {sd: [cap[sd][0] - use[sd][0], cap[sd][1] - use[sd][1]] for sd in (0, 2)}})
+        for ch in chains:
+            where[ch] = (i + 1, sum(1 << k for k, f in enumerate(info[ch]["files"]) if side[f[0]] == 2))
+    return out, where
+
+
 def main():
+    if sys.argv[1:2] == ["--houses"]:
+        info, worst = house_files()
+        tot = 0
+        for h in info:
+            sz = sum(f[2] for f in h["files"])
+            tot += sz
+            print(f"  {h['name']}: {len(h['files'])} files, {sz // 1024} KB")
+        print(f"  all: {tot // 1024} KB; biggest room with its pictures: {worst}")
+        return
     os.makedirs(OUT, exist_ok=True)
     art = rr.load_art()
     # sprites: bank 6 = data + descriptors
@@ -385,7 +539,7 @@ def main():
     table("IMG_DLO", [i[2] & 0xFF for i in images])
     table("IMG_DHI", [i[2] >> 8 for i in images])
 
-    worst = group_copies()
+    info, worst = house_files()
     pack_files()
     art2 = rr.load_art()
     nb = burn_file(art2[128], rr.sprite_masks(art2))
@@ -399,13 +553,9 @@ def main():
             let += [int("".join(map(str, row[i * 8:i * 8 + 8])), 2) for i in range(5)]
     table("LETTERS", let)
     L.append(".segment \"RODATA\"")
-    where, side = layout()
-    L.append("; disc layout: drive of each house file's groups + header, of each background")
-    table("GDRV", [where.get(f"G{k}", 0) for k in range(9)])
-    table("BGDRV", [where[f"BG{n}"] for n in range(10)])
     open(os.path.join(OUT, "bbc_data.inc"), "w").write("\n".join(L) + "\n")
-    print(f"SPR6 {len(bank)} bytes, {len(images)} images; biggest room picture set {worst} bytes; "
-          f"BURN {nb} bytes; disc sectors/files side 0 {side[0]}, side 2 {side[2]}; {where}")
+    print(f"SPR6 {len(bank)} bytes, {len(images)} images; biggest room with its pictures {worst}; BURN {nb} bytes; "
+          f"houses {sum(f[2] for h in info for f in h['files']) // 1024} KB")
 
 
 if __name__ == "__main__":

@@ -45,6 +45,7 @@ NDX     = $C6                   ; KERNAL: characters in the keyboard buffer
 
 .include "gfx.inc"
 .include "title_data.inc"
+.include "title_idle.inc"
 
 .zeropage
 SCR:    .res 2
@@ -57,6 +58,7 @@ VP:     .res 2
 .segment "OVLD"
 .include "ovl_data.inc"         ; ROWLO / ROWHI, LETTERS
 MENUTOPS
+IDLETABLES
 
 .segment "OVLB"
 CURBANK: .res 1
@@ -64,19 +66,13 @@ MSEL:   .res 1                  ; title: selected menu item
 KPREV:  .res 1                  ;   keys down last time
 XL:     .res 2                  ;   the two sprites: x
 XH:     .res 2
-SPX:    .res 2                  ; title_spr.s
-SPP:    .res 2
-SPR_N:  .res 1
-SPR_WB: .res 1
-SPR_H:  .res 1
-SPR_C:  .res 1
-SPR_R:  .res 1
-SPR_Y:  .res 1
 TSPRVARS
 HPAGE:  .res 1                  ; help page
 VSF:    .res 1                  ; FRAMES when VSYNC last returned
 PKDEST: .res 1                  ; LOADPK: the page it unpacks to
 LDNAME: .res 10                 ; a file name: length, then the name
+IDLEOK: .res 1                  ; TIDLE / TPANEL are loaded (About's icons go where TIDLE does)
+IDLEVARS
 
 .segment "OVLC"
 ; ===================================================================== entries
@@ -89,6 +85,10 @@ TITLE:  jsr SNDOFF64
         lda #0
         sta MSEL
         sta KPREV
+        sta WVALID              ; (wipe.s: the next room is a game's first - the fade)
+        sta IDLEOK
+        sta IDLEON
+        jsr IDLERESET
         jsr SHOWMENU
         jsr SPRINIT
         jmp LOOP                ; (title_loop.s: returns through STARTGAME)
@@ -101,12 +101,19 @@ GOVER64:
 
 ; the room's sound window is gone (the overlay loads over the load buffer): no sound here
 SNDOFF64:
+        lda #$60                ; (rts: sound.s SNDV)
+        sta SNDV
         lda #0
-        sta SNDOK
         sta $D418
         rts
 
 ; ===================================================================== menu (title_loop.s calls these)
+MENU_EXTRA = 1                  ; (title_loop.s: item 3, About, goes to MENUEXTRA)
+IDLE_TIPS = 1                   ; (title_loop.s: IDLE every pass; title_idle.s)
+ABOUT_SETV = 90                 ; (title_idle.s) 90 ticks = 90 frames
+.macro IDLE_PANELPAGE           ; (title_idle.s) the tips' files, loaded the first time the tips come up
+        jsr IDLELOAD
+.endmacro
 .include "title_loop.s"
 STARTGAME:
         lda #0                  ; (back to the game: HAL_TITLE)
@@ -136,6 +143,76 @@ HELP:   lda #0                  ; pages 1 .. HELP_N, RUN/STOP back to the menu
         cmp #HELP_N
         bne @p
 @rts:   rts
+
+; ===================================================================== About (two pages: the C64 has 200 lines)
+; page 1: the Mac's PICT 229, logo and text stacked; page 2: the icon grid with the slideshow (title_idle.s
+; ABSHOW) and PICT 228.  RUN/STOP on page 1: back to the menu.
+MENUEXTRA:
+        lda #0
+        sta SPENA
+        ldx #N_TABOUT1
+        lda #>$A000
+        jsr LOADPKTO
+        jsr ANYKEY
+        bcs @back
+        ldx #N_TABICN           ; the icons (over TIDLE's place), then the page
+        lda #>ABOUT_ICONS
+        jsr LOADPKTO
+        ldx #N_TABOUT2
+        lda #>$A000
+        jsr LOADPKTO
+        jsr ABSHOW
+@back:  lda #0
+        sta IDLEOK
+        rts
+
+; (ABSHOW) C=1: leave - RUN/STOP, or RETURN / SPACE / fire once all were up
+ABKEY:  jsr KSTOP
+        beq @yes
+        jsr KRETSPC
+        beq @dn
+        lda #1
+        sta LETUP
+        clc
+        rts
+@dn:    lda LETUP
+        cmp #1
+        rts
+@yes:   sec
+        rts
+
+; (title_idle.s) X = $FF: no key down and the joystick in port 2 at rest
+IDLEKEY:
+        lda #0                  ; all keyboard rows
+        sta CIA1PRA
+        lda CIA1PRB
+        ldx #$FF
+        stx CIA1PRA
+        cmp #$FF
+        bne @key
+        lda CIA1PRA             ; joystick 2: bits 0-4 (0 = pressed)
+        and #$1F
+        cmp #$1F
+        beq @rts
+@key:   ldx #0
+@rts:   rts
+
+; the tips' pictures and words (TIDLE) and the picture under the panel (TPANEL), once
+IDLELOAD:
+        lda IDLEOK
+        bne @rts
+        ldx #N_TIDLE
+        lda #>IDLEDATA
+        jsr LOADPKTO
+        ldx #N_TPANEL
+        lda #>IDLE_PANEL
+        jsr LOADPKTO
+        lda #1
+        sta IDLEOK
+@rts:   rts
+        .assert <IDLEDATA = 0 && <IDLE_PANEL = 0, error, "LOADPKTO unpacks to a page"
+
+.include "title_idle.s"
 
 SCORES: lda #0
         sta SPENA
@@ -648,8 +725,13 @@ N_TCLOSE = 6
 N_TCSPR = 7
 N_SCORES = 8
 N_SCRATCH = 9
+N_TABOUT1 = 10
+N_TABOUT2 = 11
+N_TABICN = 12
+N_TIDLE = 13
+N_TPANEL = 14
 .assert N_THELP1 + HELP_N = N_TCLOSE, error, "help page names"
-NAMEOFF: .repeat 10, I
+NAMEOFF: .repeat 15, I
         .byte I * 10
         .endrepeat
 NAMES:
@@ -663,6 +745,11 @@ NAMES:
         .byte 5, "TCSPR    "
         .byte 6, "SCORES   "
         .byte 9, "S0:SCORES"
+        .byte 7, "TABOUT1  "
+        .byte 7, "TABOUT2  "
+        .byte 6, "TABICN   "
+        .byte 5, "TIDLE    "
+        .byte 6, "TPANEL   "
 
 ; ===================================================================== game over: the BBC's
 .include "gover.s"              ; (segments GOVER / GOVERB; it includes gfx.s and scores.s)

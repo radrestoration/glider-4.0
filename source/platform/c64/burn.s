@@ -92,7 +92,6 @@ BURNSPRITES:
         bne @c2
 @place: ldx #0
 @sp:    stx OB_LP
-        lda #0
         txa
         and #1
         beq :+

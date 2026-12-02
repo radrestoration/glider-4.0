@@ -10,6 +10,11 @@ LOOP:   jsr VSYNC                ; the glider in one frame, the plane in the nex
         lda #1
         jsr ANIMN
 :
+
+.ifdef IDLE_TIPS                ; (the BBC: the Mac's idle tips after a while without a key)
+        jsr IDLE                ; C=1: the tips are up, or have just gone - no keys this pass
+        bcs LOOP
+.endif
         jsr KEYS                ; A = key edges
         tax
         and #1                  ; up

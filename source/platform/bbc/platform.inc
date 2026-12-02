@@ -13,12 +13,13 @@ STRIPIMG = $A100                ; 320-byte strip image (one cell row, screen lay
 FONTD   = $A400                 ; strip font (build/data/FONT, *SRLOADed at boot): glyph rows
 FONTW   = FONTD + 752           ;   and widths (tools/font.py: 94 characters)
 FONTBANK = 5
-; picture cache (tools/bbc_assets.py, filled by HAL_ROOMREADY): bank 5 &BF98-&BFFF
-; (CBASE, SHREDI, CHDR, pictures) and bank 4 &B5C2-&BFFF (pictures)
-CBASE   = $BF98                 ; per cycle slot: cache image of its picture 0;
+; picture cache (tools/bbc_assets.py, filled by the room build): bank 5 &BF60-&BFFF (CBASE, SHREDI, CHDR: 34
+; entries), pictures in bank 4 &B5C2-&BFFF and bank 7 &9E00-&A3EF (CACHE7)
+CBASE   = $BF60                 ; per cycle slot: cache image of its picture 0;
 ANBASE  = CBASE+14              ;   then the room's enemy picture 0
-SHREDI  = $BFA8                 ; per x & 7: cache image of the shredded glider ($FF none)
-CHDR    = $BFB0                 ; per cache image: W, bank, address (desc, then bytes)
+SHREDI  = $BF70                 ; per x & 7: cache image of the shredded glider ($FF none)
+CHDR    = $BF78                 ; per cache image: W, bank, address (desc, then bytes)
+CACHE7  = $9E00                 ; (FAR7's code and data end below it: link.cfg FAR7M)
 CACHEBANK = 5
 ; burning glider (build/bbc/BURN, 32 images): loaded into shadow RAM at BURNHDR at boot;
 ; the one being drawn is copied to BURNBUF (bank 5, after the strip image)
@@ -47,7 +48,9 @@ FARBANK = 5                     ; FARCODE (shared logic) lives in bank 5 from &A
 .macro NEARCALL target
         jsr target
 .endmacro
-ROOMSPERFILE = 2                ; room files hold two rooms (core rooms.s BUILDROOM)
+ROOMSPERFILE = 1                ; one room a block of the house file (core rooms.s BUILDROOM; far7.s HROOM)
+ROOMPACKEND = $7E00             ; a room's packed block ends here (main screen RAM, not shown while a room is built),
+                                ;   unpacked to LOADBUF: its data ends by &5800, its picture list may run on past it
 .macro FARRESTORE
         lda #FARBANK
         jsr HAL_PAGE
@@ -58,6 +61,10 @@ OSBYTE  = $FFF4
 OSWORD  = $FFF1
 OSCLI   = $FFF7
 OSFILE  = $FFDD
+OSFIND  = $FFCE
+OSARGS  = $FFDA
+OSBGET  = $FFD7
+OSBPUT  = $FFD4
 EVNTV   = $0220
 ; SOUND n: a sound effect (the Mac's DoTheSound(n)); changes A
 
@@ -90,7 +97,13 @@ EVNTV   = $0220
         bne *+6                 ; (SOUND is 4 bytes)
         SOUND 29
 .endmacro
-; the windows' lightning (far7.s): HASWIN = the room has a window
+; the Mac's 30-tick "Time Bonus = n" box (far7.s TBBOX), drawn over the old room; no strip message (BONUST)
+.macro BONUSBOX
+        FARCALL TBBOX
+.endmacro
+; the windows' lightning (far7.s): HASWIN = the room has a window; the panes (tools/bbc_assets.py: a chunk of the room's
+; list, top pane l t r b, bottom pane l t r b, words) at WININFO in bank 7, above FAR7 (link.cfg)
+WININFO = $A3F0
 .macro STORMFLAG
         sta HASWIN
 .endmacro
@@ -128,6 +141,8 @@ SND_SHADOW = $5608              ; the sound engine and scripts: shadow RAM tail 
 SND_SHADOW_N = $1F8
 ; preferences, set by the title program (key and sound screens) and kept here for the game: FARBSS ends
 ; at &0AF3, the OS does not use these pages without the serial / cassette; valid when PREF_MAGIC = $A5
+PREF_HOUSE = $0AF4              ; the house chosen on the title (its chain: 0 = The House, file names H<A+n><k>)
+PREF_HDRV  = $0AF5              ;   bit k: its file k is on drive 2 (else 0)
 PREF_KEYS  = $0AF8              ; the keys: left, right, energy (battery), band: internal key numbers (INKEY)
 PREF_SOUND = $0AFC              ; 0 sound and music on, 1 off, 2 effects only
 PREF_MAGIC = $0AFF

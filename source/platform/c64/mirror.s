@@ -9,16 +9,17 @@
 ; Each update, for the bitmap being worked on (OB_BUF, from OB_DRAW: all RAM, $01 = $34):
 ;   1. put the clean room back where this bitmap's reflection was (its own record: column, lines);
 ;   2. draw the new one: 7 byte columns x up to 20 lines, (clean AND keep) OR data, where keep / data come
-;      from MIRCACHE: the picture pre-shifted to each of the 8 pixel shifts, built from the glider image in
-;      SPRTMP (sprites: black left, black right, white left, white right, 3 bytes a line) the first time a
-;      shift is needed for that srcNum.  A column partly outside the mirror is clipped on the way (MIRCOLM).
+;      from MIRCACHE: the picture shifted to the pixel shift it is at (srcNum * 8 + shift is the cache's key; built
+;      from the glider image in SPRTMP - sprites: black left, black right, white left, white right, 3 bytes a line
+;      - when the key changes: a room with a mirror had room for one shift only, 2026-12-01, so that the window
+;      has space for the rest).  A column partly outside the mirror is clipped on the way (MIRCOLM).
 ; A freshly redrawn bitmap (OBJMAIN 1) still has its old record: restoring the clean room there is harmless.
 ;
 ; Lives in the room file (platform.inc MIRWIN; tools/c64_assets.py puts it, MIRCOLM and the cache space into
-; the files of rooms with a mirror; none of them has enemies, whose code would share the window).
+; the files of rooms with a mirror; the vent markers' code has the same place in the other rooms).
 
 .macpack longbranch
-CACHE_SZ = 7 * 40               ; per shift: 7 columns of 20 keep bytes, then 20 data bytes
+CACHE_SZ = 7 * 40               ; 7 columns of 20 keep bytes, then 20 data bytes (one picture at one shift)
 
 .segment "MIRWIN"
 .macro CPV d, s                 ; d := s (16 bit, variables in the V block)
@@ -251,9 +252,12 @@ MNEW:   lda #0
         MINV NP1, VB
         LT16 NP0, NP1           ; nothing inside the mirror
         bpl @out
-        ldx MS                  ; the picture at this shift
-        lda SRCNUM
-        cmp CSRC,x
+        lda SRCNUM              ; the cache holds one picture at one shift: the key srcNum * 8 + shift
+        asl
+        asl
+        asl
+        ora MS
+        cmp CKEY
         beq :+
         jsr MBUILD
 :       lda #1
@@ -317,13 +321,12 @@ MCOL1:
         lda MMODE
         bne :+
         jmp @restore
-:       ldx MS                  ; keep / data: MIRCACHE + shift * 280 + column * 40 + first line
-        clc
-        lda CACHELO,x
+:       clc                     ; keep / data: MIRCACHE (the one shift) + column * 40 + first line
+        lda #<MIRCACHE
         ldy MC
         adc COL40,y
         sta T0
-        lda CACHEHI,x
+        lda #>MIRCACHE
         adc #0
         sta T1
         clc
@@ -445,16 +448,20 @@ MNEXT:  lda MLEND
 
 ; MIRCACHE[MS] := glideRct[SRCNUM] shifted MS pixels right (keep = NOT mask, data = black)
 MBUILD: lda SRCNUM
-        sta CSRC,x
+        asl
+        asl
+        asl
+        ora MS
+        sta CKEY
+        lda SRCNUM
         cmp SPRKEY              ; SPRTMP must hold that image (not the turning / burning one)
         beq :+
         sta SPRKEY
         tax
         jsr UNSPR               ; ($01 stays $34: the caller's)
-:       ldy MS                  ; point the 14 stores at this shift's columns: keep 0, data 0, keep 1 ...
-        lda CACHELO,y           ;   20 bytes apart
-        sta SRC
-        lda CACHEHI,y
+:       lda #<MIRCACHE          ; point the 14 stores at the cache's columns: keep 0, data 0, keep 1 ...
+        sta SRC                 ;   20 bytes apart
+        lda #>MIRCACHE
         sta SRC+1
         ldx #0
 @op:    lda OPLO,x
@@ -530,12 +537,6 @@ OPLO:   .repeat 7, C
 OPHI:   .repeat 7, C
         .byte >(.ident(.sprintf("MKS%d", C)) + 1), >(.ident(.sprintf("MDS%d", C)) + 1)
         .endrepeat
-CACHELO: .repeat 8, S
-        .byte <(MIRCACHE + S * CACHE_SZ)
-        .endrepeat
-CACHEHI: .repeat 8, S
-        .byte >(MIRCACHE + S * CACHE_SZ)
-        .endrepeat
 COL40:  .repeat 7, C
         .byte C * 40
         .endrepeat
@@ -547,7 +548,7 @@ RL0L:   .res 2                  ;   its lines RL0 .. RL1 - 1
 RL0H:   .res 2
 RL1L:   .res 2
 RL1H:   .res 2
-CSRC:   .byte $FF, $FF, $FF, $FF, $FF, $FF, $FF, $FF    ; per shift: the srcNum in the cache
+CKEY:   .byte $FF               ; the cache's picture: srcNum * 8 + shift
 
 ; scratch (RAM under the KERNAL after IOCODE3: this code only runs with all RAM paged in)
 .segment "MIRBSS"
@@ -590,4 +591,4 @@ MTD:    .res 20                 ;   data
 
 .segment "MIRWIN"
 .assert MIRDRAW = MIRWIN, error, "objects.s calls MIRWIN: MIRDRAW must come first"
-.assert MIRCACHE + 8 * CACHE_SZ <= MIRCOLM, error, "the mirror cache runs into MIRCOLM"
+.assert MIRCACHE + CACHE_SZ <= MIRCOLM, error, "the mirror cache runs into MIRCOLM"

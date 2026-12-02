@@ -307,8 +307,8 @@ the vsync event - its handler is in the game's code - and restoring EVNTV) runs 
 - Tests: `make bbc-title-test` (menu / help / flyers pixel-exact, keys, the chain),
   `make bbc-gover-test` (overlay: name entry, SCORES saved at the right rank, event shutdown,
   chain).  Found by them: the title's sprite move compared x unsigned (never moved).
-- Not done: credits / about page (the Mac's text is not in our files, and I did not want to
-  invent credits - say if you want one), house selection (one chain on the disc), sound
+- Not done: credits / about page (wrong: the About box is all resources - Glider_405/Glider.r, a DeRez
+  listing of the application's fork; done 2026-12-01, see "About page" below), house selection (one chain on the disc), sound
   option, key remapping, joystick, cycling tips / high scores as the Mac's idle mode does.
 
 ## Closing animation, pause, mirrors, windows, sound (BBC, 2026-11-22; user: "do that")
@@ -843,3 +843,286 @@ display untouched), keys by XTEST into :9 only.  BBC: b-em -m10 (Master) with a 
 off), `import -display :9` of b-em's 704x553 picture, cropped.  C64: x64sc -ntsc with -remotemonitor on
 127.0.0.1:6510 and the monitor's `screenshot "f" 2` (native 384x247, 2 colours; the window grab was smeared by
 VICE's 1.58x scaling), cropped and doubled (nearest).  Room 1 / 2 by holding X after RETURN on the menu.
+
+## BBC: the Mac's room wipes, Time Bonus box, lightning bolts (2026-11-30, user: "continue with the missing features ... get in all the other sound and graphics effects"; houses deferred)
+Memory first: KEYS (main.s) and the room fades (bbcmark.s FADEOUT / FADEIN / SETINK) moved to bank 7 (far7.s) - they
+page nothing; INKEY stays in main RAM (gover.s calls it).  Main RAM free 3 -> 96 bytes, bank 5 ~340, bank 7 ~2.2 KB
+(FAR7 to &9B34, WININFO at &A3F0, link.cfg FAR7M ends there).  sim_test.py: `sim.far(addr)` calls far code with its bank.
+- Room changes (G-PlaySetUp.p ScrollForward / ScrollBackward / ScrollUp / ScrollDown, Transport, Collision lightIt): FADEOUT
+  (HAL_LOADING) sets WIPEDIR: the same ROOM + HOUSE as the last build (the light switch) or SIDENO 0 (Transport) = a cut ($80),
+  else SIDENO (the side entered by: 3 left = forward, 4 right = backward, 2 bottom = UpAFlight, 1 top = DownAFlight); a game's
+  first room (ROOMON 0) keeps the ink fade.  The old room stays in the shadow buffer while the new one builds (no fade).  main
+  LOOP: after STEP has drawn the new room's first frame into the hidden buffer, FARCALL WIPEIN copies it band by band into the
+  shown buffer where the old camera puts it (CELLADDR at old camera + window cell), one band a vsync (WAITV / FADEWAIT): 20
+  bands of 2 cell columns (Mac: 32 x 16 px) or 16 of 2 cell rows (Mac: 19 x 18 lines), the 1 px black line at the band's
+  moving edge (not over the strip row); then QUEUEFLIP shows the same picture at the new camera.  A band is read whole into
+  WBIG (640 bytes, bank 7) with one ACCCON X switch and written with another: ~34,500 cycles a column band, ~29,000 a row band.
+  Transport: the Mac just draws (a cut here too); the fade was our stand-in for the missing wipes.
+- Time Bonus box (CheckForTimeBonus, B&W): core TIMEBONUS calls the platform macro BONUSBOX after setting the bonus (C64: empty,
+  keeps the strip message).  far7.s TBBOX: SHOWSHADOW (io.s, the shadow buffer shown - the build uses main RAM), the box
+  (190, 100)-(312, 117) black, the inset-1 rectangle and "Time Bonus = n" (strip font copy FONT7 in bank 7, glyph row 6 on the
+  Mac's baseline 113, pen at left + 3) white, by HSPAN (room pixel spans through CELLADDR); 25 vsyncs (30 Mac ticks); BONUST 0.
+  Room line 100 is in every camera's window; x is 190, or 192 when the camera is fully right.  ~110,000 cycles to draw.
+- Lightning (MonitorStorm / DrawFlipScene / FrameWindow): replaces the whole-screen paper/ink flash.  make_data writes
+  build/data/windows.json (per house file and room: the last window object's l t r b isOn); bbc_assets.panes() computes
+  windowRgn's two rectangles exactly as FrameWindow (closed / open window) and appends a chunk (bank 7, WININFO &A3F0, 16
+  bytes) to the room's chunk list (a window-only room gets a list too).  Checked: every pane of both houses is all black in
+  our art, so phase 4's FillRgn black = HAL_REFRESH of the panes from the clean room (PANESBLACK), which also clears the bolt.
+  The bolt table BLT (3 bytes a line of the panes' union: pane-clipped run x0, pixels) for the next bolt is made while
+  waiting, one step an update (BSTATE: MAKEBOLTS ~23,000 cycles, then 7 segments of BLINE / BPEN / BROW, under ~16,000 each); the
+  flash waits for it.  BOLTDRAW (DRAWALL, after the markers) draws the table's lines in the window in phases 1 and 3: a bolt
+  frame costs ~40,000 cycles more than a plain one.  Pen 2x2 with QuickDraw's XOR drawn as white (the panes are black, so the
+  same pixels).  Randomize over 255 (widths, the 300-tick wait): 2 x Randomize(n / 2) + Randomize(2).
+- Fixed (core, both ports): TOGGLEIN kept its loop counter in CYW+1, which FLIPOBJ uses: going back into a room where a power
+  switch had been used skipped objects, or (switch object 6+) ran the loop through 255 and flipped garbage.  Found by the soak.
+- Sim fixes: flip() now writes ACCCON's D bit into memory as FLIPNOW does (read-modify-writes between flips
+  read it back); soak_test puts the house file back when the glider flew out of the last room into the next file.
+- Tests: sim_test storm_test (bolts pixel-exact against bolt_model, joints inside the union, phases, thunder, no palette,
+  a second flash with another bolt), wipe_test (forward / backward / up / down every band pixel-exact against old / new /
+  line; light switch and Transport cut; no palette), bonus_test (box pixel-exact at camera 0 and 24, 25 vsyncs, BONUST 0);
+  `ONLY=fx make bbc-test` runs just these.  bbc-test, bbc-soak (seeds 1, 7), gover, title, c64-test: PASS.
+- Not done: other houses (deferred; Combo House to be included - user 2026-11-30), About page.  The C64 has none of these
+  three effects yet.
+
+## Other houses: measurements (2026-11-30; deferred by the user, "Include Combo")
+- The Mac never uses a house's pictFile (G-Initialize.p: resourceName is 'B&W Art' / 'Color Art' or the preference); every
+  room of all 22 house files uses backgrounds 200-209, so our art draws every house (the old note that Glass / Hands-off need
+  other art was wrong).
+- Duplicates: Combo House 1 = The House, Combo 3 = Mad House (room for room); Combo 2 = The House 2 but room 22, Combo 4 = Mad
+  House 2 but rooms 17, 18, 21.  House of the Rising Sun = Rising Sun 1 (rooms identical).  Combo's own files: ~91 KB packed.
+- Packed (one room per LZSA2 block, BBC copies with cycle pictures): The House (+2) 94 KB, Mad House (+2) 146, Glass (+2) 126,
+  Hands-off 79, Full of Stuff (+2) 141, Next Door (+2) 158, Doom 66, Rising Sun 1-3 229, Lumpy's 71, Usher 47: ~1.25 MB with
+  Combo.  A .dsd has ~294 KB for houses after the fixed files (68 KB) and backgrounds (36 KB): 4-5 discs.
+- Every single room fits LOADBUF (biggest 9,548 bytes); two-room groups overflow it in 9 houses.  Cycle-picture sets: up to 30
+  images (CACHE_MAX allows 16 + 4) and 3,826 bytes (bank 4 has 2,622).
+- Plan discussed (not decided): one disc file per house file, rooms read at an offset with OSFIND / OSARGS (PTR) / OSBGET (works
+  on any DFS; avoids the 31-files-a-side limit), code in bank 7 (bank 7 code may call the MOS: HAL_PAGE keeps &F4); the picture
+  cache can grow into bank 7 (chunks carry their bank).  Measuring script: the session's scratch measure.py (not kept).
+
+## About page (BBC, 2026-12-01; user: "can we add the about page?")
+- Source: G-IdleUtils.p DoAbout + idleFilter; DLOG / DITL 228 in Glider_405/Glider.r (a DeRez text listing
+  of the application's resource fork: tools/rez.py reads it).  The box (400 x 200): PICT 229 (373 x 63: logo,
+  "Glider 4.0", "by john calhoun", (c) 1991 Casady & Greene) at (14, 14); a 3 x 3 grid of 32 x 32 icons (items
+  2-10, ICON / cicn 1246-1254) at (14, 90); PICT 228 (167 x 97: credits, "watching the stars...", the
+  publisher's address) at (125, 90); Okay.  idleFilter: every 90 ticks screenNum = 1 2 3 0 ..., icons
+  1228 + 9 screenNum + k (k = 0-8), plotted one by one with 2 ticks (Delay 1, twice) before each.  RETURN = Okay.
+- The PICTs are version 2, 4-bit colour (tools/pict2.py: only the opcodes they use; raises on anything else).
+  To 1 bit: each colour to the nearer of black / white - our reading of what a black-and-white Mac shows (the
+  inverse table of a 1-bit port), not checked on a Mac.  The icons: the 1-bit ICONs (what the Mac plots in B&W).
+- 373 px does not fit 320: tools/title_assets.py about_page keeps every pixel unscaled and rearranges - PICT 229
+  split at column 186 (a gap between the logo and the text: asserted) and stacked, the icon grid (byte
+  aligned: cell row 18, byte column 3) and PICT 228 with the Mac's 15 px between them, ~13 px below PICT 229;
+  white page with the help pages' frame; "RETURN or SPACE: back to the menu" (ESCAPE too).
+  Preview: build/bbc/preview_TABOUT.png.
+- Title program: menu item 5 "About Glider" (the Mac: "About Glider 4.0...").  ABOUT unpacks the page to the
+  screen, the icons (4 x 9 x 128 bytes, each icon 4 cell rows of 32 screen-order bytes) to bank 4 &A800 (after
+  TMENU's clean copy; the game rebuilds bank 4 anyway), then 75 vsyncs (90 ticks) per set, 2 vsyncs per icon.
+- Disc: both sides were at the DFS limit of 31 files, so TABOUT is one file (packed icons, then the packed page;
+  each part's length after it: title.s UNPACKPE unpacks the part ending at PE and leaves PE at its start), and
+  THELP1 + THELP2 became one THELP the same way (page 2, then page 1).  Side 0 still 31 files.
+- Test: `make bbc-title-test` checks the page, the half-way state of a set change (icons 0-3 new, 4-8 old), sets
+  1 2 3 0 at their frames, ESCAPE back, THELP loaded once.
+- Found on the way: tools/bbc_assets.py layout()'s `fixed` list has 16 entries but side 0 has 18 fixed files
+  (SND and FAR7 look missing), so it under-counts side 0's files by 2 - matters when more houses go on the disc.
+
+## Idle tips (BBC title, 2026-12-01; user: "do the BBC idle", then "Attract mode", "Rewrite for the BBC")
+- The Mac (G-IdleUtils.p NewMode / DoIdle / DoAnimate, G-IdleInput.p, G-Globals.p modes 1-11, STR# 131): a black
+  box (298, 20)-(508, 100) on the idle picture with 4 lines (font 16, 12 pt, srcXor) at x 300, baselines 57 70 83
+  96; modes 1-3 an enemy (animateRct; balloon / copter at (460, 45), dart at (435, 45)) bobbing by vertOff 4 / 3 / 4
+  per DoIdle, reversing every 8 phases; modes 9-11 two objects each; NewMode(TRUE) = Randomize(11) + 1 every 159
+  DoIdles (2 ticks each: 5.3 s).  SPACE on the Mac steps through the tips; there is no high-score cycling (my
+  earlier note was wrong).
+- BBC: after IDLE_WAIT = 250 loop passes (10 s) with no key down (OSBYTE &7A scan) the menu panel is replaced by
+  the picture under it (TMENU's second packed part, unpacked to bank 4 &A800 by LOADMENU; reloaded after About,
+  whose icons use the same place), then the box at (56, 116).  A new tip every IDLE_NEW = 132 passes (5.3 s at 2
+  vsyncs a pass), DoAnimate every pass (the flyers' rate).  Any key: SHOWMENU, the key is swallowed (KEYS synced).
+- Text with gfx.s (white ink); pictures pre-shifted and opaque (black around them) in TSPR (tools/title_assets.py
+  idle_data); PUTLINE writes whole bytes but only pixels 0-1 of byte column 33 (the box ends at pixel 265).
+- Clipped to the box (a change): the Mac's balloon and its black fill reach 5 lines below the box, the battery 1.
+- Tips 4, 5, 8 rewritten (user's choice): Controls / Sound saved with the scores; P pauses, Q ends while paused;
+  Sound on / fx / off with the Mac's sounds on the BBC's chip.  The rest are the Mac's words (… -> ..., (c), no TM).
+- Memory: TSPR now loads right after the title (SPRBASE = end of BSS, &3072; ends &3E41); asserts keep THELP /
+  TMENU / TABOUT above it.  The title's GOVERD segment (game-over letters, unused there) is no longer in the file.
+- Found on the way: the fault catcher's entry (gover.s CATCHS, &46BF in GOVER's data) was under TABOUT's load
+  address since this morning's About page.  far7.s CHAIN7 now copies it to &07F0 (link.cfg LOW ends &07EF).
+- Test: `make bbc-title-test` (tips up after exactly the timer's passes, 397 passes against IdleModel over 4 tips,
+  all 11 tips and 3 x 20 DoAnimates called directly, Down wakes without moving the bar); `make bbc-gover-test`.
+  Preview: build/bbc/preview_TIDLE.png (all 11).
+
+## C64: About, idle tips, room wipes (2026-12-01; user: "then works on the C64 missing features"; chose "Two pages"
+## for About, and "Room wipes" only of the in-game effects - not the Time Bonus box, lightning, music / mirror sound)
+- Shared code: the idle tips and the About slideshow moved from title.s into platform/bbc/title_idle.s (+ title_idle.inc
+  for IDLEVARS); the includer gives IDLEKEY, ABKEY, VSYNC, KEYS, SHOWMENU, IDLE_PANELPAGE, ABOUT_SETV.  BC -> BCNT and
+  the slideshow's key hook ABKEY (gover.s already has BC and KEYCHK in the C64 overlay's scope).  tools/title_assets.py
+  idle_data / IdleModel / tips_text take a platform dict (IDLE_BBC; c64_ovl_assets.IDLE_C64).
+- C64 menu: 4 items at pitch 18 ("About Glider" = item 3 -> MENUEXTRA).  About: TABOUT1 (PICT 229 stacked), SPACE ->
+  TABICN (icons, unpacked to $8E00) + TABOUT2 (grid + PICT 228), ABSHOW at 90 frames a set; RUN/STOP on page 1: back.
+- C64 idle: box at (56, 80) over the panel (78-162); IDLE_WAIT 300 / IDLE_NEW 159 passes (30 a second = the Mac's
+  DoIdle rate).  TIDLE (pictures + the tips' words, $8E00) and TPANEL (the picture under the panel, $5800) are loaded
+  the first time the tips come up (IDLELOAD; About clears IDLEOK as its icons use $8E00) - not at the title's start,
+  where they would cost seconds of 1541 loading every time.  Tips 4 and 8 rewritten for the C64 (Z / X / joystick,
+  RETURN, SPACE, V; the sounds on the SID), 5 as the BBC's.  All new packed files < 2,240 bytes (end at $C800).
+  Overlay: ends $55D4 (43 bytes to CSBUF).
+- C64 wipes (platform/c64/wipe.s): the old room cannot stay (the load buffer covers both screens), so the new room's
+  first view (drawn with all cells white on white) gets its black ink band by band in the colour cells: the strip, then
+  2 cell columns (right to left: AdvanceARoom; left to right: RetreatARoom) or 2 cell rows (top down: UpAFlight; bottom
+  up: DownAFlight) a frame - 16 px a tick, the Mac's speed.  No black line at the edge (it would be on the old room's
+  side, white here).  Transport (SIDENO 0) and the same room again (WROOM: the light switch): a cut; WVALID = 0 (the
+  overlay clears it: a game's first room): the old fade.  The code is in the build window (segment WIPECODE, loaded
+  with BUILDWIN in every room file) and runs at $C800 (BGROWS: used only during a build): HAL_ROOMREADY calls
+  WIPECOPY.  FADEIN moved there too: main program 10 -> 32 bytes free.
+- Tests: `make c64-ovl-test` (About pages + sets 1 2 3 0, files; tips: timer, every pass of 3 tips, all 11, 3 x 20
+  DoAnimates, waking); `ONLY=fade make c64-test` (fade-out / fade-in, 4 wipes cell-exact frame by frame, both cuts).
+  Previews: build/c64/preview_TABOUT1/2.png, preview_TIDLE.png.
+
+## C64: Time Bonus box, lightning, all the sounds + music (2026-12-01; user: "do the remaining C64 effects")
+Memory found (nothing in the main program: 18 bytes free after this):
+- $BF40-$BFFE: the end of every room file's build window, past bitmap A's last line ($BF3F) - still there while
+  the room is played (link.cfg PLAYWIN): tbbox.s's entry (124 bytes).
+- $C800-$C9FF (BGROWS, used only during a build): WIPECOPY (HAL_ROOMREADY) copies PLAYCOPY there - tbbox.s's
+  drawing loop and the music's script (every room's).  wipe.s now runs in place in the build window: WIPECOPY sets
+  SHOWN = 0, so the first view of a new room is drawn into bitmap B and the window (bitmap A's last rows) is intact
+  until WIPEIN (which the loop calls before any update) is done.
+- $9300 of a room with a window (6 rooms): storm.s + its bolts (house 0 room 5, with enemies: 1,186 of 1,280 bytes).
+- The play-time window's gaps, per room (tools/c64_assets.py add_sound): the sound scripts.
+- Zero page: SNDV / SNDBV (jmp to the room's engine / its bass, or rts: set by SNDROOM at each build, START, the
+  overlay); main BSS: HASWIN, STORMV (jmp STORM / rts: core STORMTICK); FILLSCR moved to HIRAM (FARCODE2).
+Box (tbbox.s): G-PlaySetUp.p CheckForTimeBonus as the BBC's far7.s TBBOX, drawn into the bitmap shown (waits for a
+  pending flip) at the room's (190, 100), moved right / down when the view starts further on (C64 view: 192 lines);
+  the text rendered into the strip image with the strip's own routines (PUTTXT, HAL_PUTCH, PUTDEC: white ink on
+  black, the box's colours), copied pixel by pixel with the frame; 30 frames; MAKESTRIP puts the strip back.
+  Bitmap B is read with $01 = $35 (IRQRAM).  Test: `ONLY=bonus make c64-test` (two view positions, pixel-exact).
+Lightning (storm.s, tools/c64_storm.py): the Mac's MonitorStorm phases as the BBC's (first flash 120 +
+  Randomize(120) ticks after the build, then Randomize(300); phases 1 / 3: the bolt white in both bitmaps where each
+  view shows it, 2 / 4: the panes' cells from the clean room, HAL_REFRESH; Thunder).  The bolts are made by the tool
+  (FrameWindow's joints, PenSize(2, 2) Bresenham clipped to the panes, the BBC's bolt_model), seeded per room - the
+  same three on every visit (the Mac: new ones each time); stored as one run per line (checked).  Core hooks: STORMFLAG
+  (sta HASWIN), STORMSTART (STORMSET in the build window), STORMTICK (jsr STORMV).  Test: `ONLY=storm` (room 27: three
+  bolts x four phases, both buffers, against the tool's pixels; scheduling; rts in a room without a window).
+Sound (sound.s, sndeng.s, tools/c64_sound.py, c64_assets.add_sound): every sound but 27 / 28 has an id (low priority
+  first: Click, Score Tick, Little Tick, Music, as the BBC).  The engine is assembled twice: SNDWIN ($9D80, rooms
+  without a mirror), SNDWINM ($8E30, rooms with one: 4 and 17 have the room; 30 has 19 bytes free - silent).  Each room
+  file gets its own table (STAB, after the engine) and scripts in the window's gaps, best fit: first the sounds the
+  room can make (its object kinds, build/data/kinds.json from make_data; enemies: Crunch, Pop; Hey! where Transport
+  arrives; Awww, Beam In, Fire Band, the ticks, the bass everywhere), then the rest while there is room; a sound
+  that is not there plays nothing.  The music (29) is common, at $C800.  Bass (sndeng.s BASS, the BBC's SNDBASS):
+  core SOUNDBASS -> jsr SNDBV.  Every room has all the sounds it can make (checked at build: SOUND_REPORT).  Test:
+  `ONLY=sound` (rooms 1, 27, 4, 30: vectors, every sound frame-exact or silent, the music asked for, the bass's
+  interval, request rules, NTSC pacing).
+- Tests on the way: the objects check skips frames with a lightning flash (HASWIN and STPH: storm_test checks those);
+  `ONLY=enemies make c64-test` runs the enemy rooms' objects check alone.  A room's first view now goes to bitmap B,
+  so bitmap A's view can still be unset ($FF) - the storm test counts bolt pixels in whichever buffer has a view.
+  Full `make c64-test`, `make c64-ovl-test`: PASS.
+
+## Height cue, trial (both ports, 2026-12-01; user: "let's try it out")
+The Mac shows the whole room, so the shadow on the floor (kFloorVert 325) always says where the glider is over the
+floor; our windows (BBC 248 lines, C64 192) lose it when the camera looks at the upper part.  Trial: the shadow is
+pinned to the window's last 11 lines when the floor is below them - BBC render.s DRAWALL: SY = min(FLOORY, CAMY * 8
++ 245); C64 main.s (sprite registers): screen y = min(FLOORY - VIEWY * 8, 189).  Drawn as the shadow (over whatever
+is there: it can look like it is on the furniture).  Models in both sim_tests have the rule; `make bbc-test`,
+`make c64-test` PASS.  `ONLY=cue make c64-test` renders build/c64/height_cue.png.  C64 main program: 8 bytes free.
+
+## Every house on the BBC (2026-12-01; user: all the houses, a menu with disc swaps, BBC first, C64 later; then
+## "Program on every disc")
+- Data: tools/make_data.py --all (CHAINS: 11 houses, the first file of each; House of the Rising Sun 1 left out =
+  House of the Rising Sun) -> build/data/houses/<c>/: R<k><rr> one room per file, H<k>, SCORES, windows / kinds /
+  chain.json.  All 701 rooms build (biggest room file 8,576 bytes).  The old two-room files overflowed in 6 houses.
+- House files (tools/bbc_assets.py house_files): build/bbc/houses/H<chain letter><file>: [the chain's high scores,
+  1,120 bytes, file 0 only] header (202) room index (40 x offset 3 + length 2) then per room an LZSA2 block (the room
+  file + its picture chunks).  1,437 KB in all (Combo stored in full: 243 KB).
+- Picture cache: CACHE_MAX 20 -> 34 (rooms have up to 30 cycle pictures): CBASE / SHREDI / CHDR moved to bank 5
+  &BF60 (B5 shrunk), pictures in bank 4 (2,622 bytes) and bank 7 &9E00-&A3EF (CACHE7; FAR7M capped at &9E00);
+  worst room 3,826 bytes.  CHDR no longer padded per room.
+- Load: ROOMSPERFILE = 1 (as the C64).  far7.s HOPEN (HAL_LOADHOUSE): opens H<PREF_HOUSE+A><HOUSE> on drive
+  PREF_HDRV bit HOUSE, reads the header to HDR and the index to HFIDX (bank 7), keeps the file open (HFH); HROOM
+  (HAL_LOADGROUP): OSARGS + OSBGET (any DFS) the block to end at ROOMPACKEND (&7E00: main screen RAM, not shown during a
+  build) and unpacks it to LOADBUF: a room's data must end by &5800 (asserted per room), its picture list may run on
+  past it (Hands-off House room 17: 10,393 bytes with its pictures).  Such a room is not kept as cached (CACHEDGRP
+  $FF).  HCLOSE at game over.  Main RAM: io.s lost the old group/house loaders (169 bytes free now).
+- Scores: scores.s BBC: SCBLK reads / writes the first 1,120 bytes of the chain's file 0 (OSFIND $40 / $C0, OSBGET /
+  OSBPUT) under SAFE (BRKV caught: C=1).  Preferences: title.s PREFS file (8 bytes: keys, sound, house, -, $A5).
+  gover.s CSBUF &4C00 -> &4C10 (10 bytes over; TCSPR still ends by &5800: make_disc.py asserts).
+- Discs (tools/bbc_assets.py disc_layout, FIXED reserves for side 0's program + B0-B9 + PREFS, checked against the
+  real sizes by make_disc.py): chains first fit (The House on disc 1, then biggest first), every side assignment of a
+  disc's files tried.  6 discs: 1 The House + Next Door, 2 Combo, 3 Rising Sun, 4 Mad House + Hands-off, 5 Full of
+  Stuff + Lumpy's + Usher, 6 Glass + Doom.  title_assets writes the layout it used (houses/layout.json): make_disc.py
+  uses that file.
+- Title: menu item 6 "Choose house" (7 items, pitch 18; the key hint one line at 246); the house chosen on line 236
+  ("House: <name>  (disc n)", DRAWHOUSE); CHOOSE lists all 11 with their discs; DISCCHK (Start game, High scores):
+  OSFILE 5 on the house's file 0, else "Please put in disc n / for <house> / then press SPACE" until it is there or
+  ESCAPE.  PREF_HOUSE / PREF_HDRV (&0AF4 / &0AF5) tell the game.
+- Tests: sim_test.py emulates OSFIND / OSARGS / OSBGET / OSBPUT on copies of the house files; `make bbc-test` PASS
+  (The House through its file); `ONLY=houses make bbc-test`: all 701 rooms built and compared + cycle logic in every
+  room with cycle objects; title_test: Choose house (screen pixel-exact), Glass House chosen and saved, the disc
+  prompt, disc 6 in -> the game; gover_test: the scores written into HA0.  soak_test.py: HOUSE=c.
+- Found by the all-houses check (House of the Rising Sun 2 room 7's kettle, 300 rooms into the run): the core compared
+  times with GTICK (16 bits, +2 an update: past 32,768 after ~11 minutes of play) as true signed numbers (sbc / bvc / eor
+  #$80), so a time on the other side of 32,768 looked far off - kettles / outlets / toast / fish (cycles.s TICKPAST), the
+  enemies' entry (anim.s) and the burnt glider's fade (logic.s) stalled until GTICK came round.  Now the sign of the
+  16-bit difference (wraps right for gaps under 32,768); cycle_ref.py the same.  The lightning's wait (far7.s / c64
+  storm.s) compared unsigned: now the same rule.  Both ports.
+- Not changed (noted): the Mac's first kettle / outlet time is reset := position + Randomize(120) as an absolute tick, and
+  the Mac's TickCount is large (time since boot), so a kettle steams as soon as its room starts; GTICK starts at 0 with
+  each game, so early in a game it waits up to ~3 s.
+
+## C64 other houses: measured, paused (2026-12-01; user: "Pause C64 houses")
+Measured with the all-houses data (make_data --all, 721 rooms) against the C64 room file layout (play-time window
+$8D80-$9FFF = 4,736 bytes; the code windows at fixed addresses: enemies $9800 976 bytes, markers $9C00 340, sound $9D80
+289 + table, mirror cache + code $9160-$9FE8 ~3.7 KB, lightning $9300 582 + bolts; build code from file offset $3000):
+- As the layout is: 70 rooms fail (data into a code window, mirror + enemies: 23 rooms), 39 more once the code is added
+  (lightning's window taken by data in window rooms, room files over $3000, sounds without room).
+- Even with each module placed anywhere in the window (relocation: not built), dropping extras in the order markers,
+  lightning, sound, mirror reflection: 632 rooms keep everything, 86 lose something (32 mirror rooms their reflection),
+  3 do not fit at all: House Full of Stuff 11 (4,597 bytes of data + enemies), Next Door 2 rooms 10 and 18.
+- Options offered: shrink first (mirror reflection shifted at run time instead of the 8-shift 2,240-byte cache; room
+  data packed / unpacked on use), degrade gracefully, require an REU, pause.  The user paused it: the C64 keeps The
+  House.  tools/c64_assets.py is back to The House (the all-houses attempt was undone; the measuring scripts were not
+  kept - the method: room_file's window length per room + the module sizes from build/c64/*WIN*.bin).
+
+## C64 other houses: shrunk, House of Doom included (2026-12-01; user: "do the shrinking, and then include the houses that fit without no further feature loss")
+Result: **The House and House of Doom** (40 rooms) fit every room with no feature lost; the other nine do not
+(numbers below).  One disc per house (`make c64-disk`: glider-c64.d81 = The House, glider-c64-house-of-doom.d81;
+`./run-c64.sh --house house-of-doom`); the program is the same on every disc, the title menu is unchanged (no house
+choice on the C64: the disc is the house).  The release zip carries every glider-c64-*.d81.
+
+What was shrunk / rearranged (all in the play-time window $8D80-$9FFF, 4,736 bytes):
+- Mirror: ONE cached picture (srcNum * 8 + shift is the key, CKEY) instead of eight pre-shifted ones: -1,960 bytes.
+  MBUILD takes ~13,000 cycles when the key changes; a glider moving 3 px an update in room 4 still gets 2 frames an
+  update (mirfps check, 292 of 299 updates), so no slower in that test.  mirror_test still pixel-exact.
+- The items' 'with' bytes (the collectibles as drawn, only the room build uses them) leave the play-time block: the
+  room's items block has headers + 'without' bytes (REMOVEITEM), a second block (headers + 'with') follows the dark
+  overlay (core rooms.s ITEMS_R finds it there; `ITEMS_SPLIT` in platform.inc; the BBC is unchanged).  Saves
+  ~40 % of the items in the biggest rooms (the overlay area grows by the same: see "ovl" below).
+- One sound engine place (SNDWIN $9E9F, its table at SNDTAB $9FC7) in every room, so room 30 of The House has sound
+  now; the engine was assembled twice (SNDWINM) before.
+- Code modules sit at FIXED slots stacked from the top (platform.inc): sound $9E9F-$9FFF, mirror (cache $97A8, clip
+  masks $98C0, code $9910) or vent markers ($9D3F) in the same slot, enemies $93D8, lightning $9148.  Everything
+  else (the items + cycle block, the picture tables, EACH picture, the lightning's bolts, the sound scripts) goes
+  best-fit into the gaps round the slots the room does not use (tools/c64_assets.py room_window / Gaps); the
+  pictures' addresses are in their descriptors, the bolts' in STHSRC (patched into LIGHTWIN.bin), the scripts' in the
+  room's STAB table (layout.json: written by room_files, read by add_code).  Two-phase as before: room_files before
+  the program is assembled (slot extents from platform.inc), add_code after (puts the code in).
+- The bolts' x is 9 bits now (second byte's bit 7): Glass House / Hands-off House windows are wider than 255 px.
+- Files: build/c64/data/<chain>/G<house file><room - 1>, layout.json, houses.json (the chains whose every room
+  fits: what make_disc writes discs for); `python3 tools/c64_assets.py` prints each chain's verdict.
+- sim_test.py: CHAIN=n picks the chain the simulated disc serves; `CHAIN=6 ONLY=houses` builds every room (pixel
+  exact against the model) and flies each for 60 updates against the model (objects, enemies, mirror, markers):
+  House of Doom PASS (2m44s).  Other tests: the full c64-test passes for The House.
+- Tried and dropped: the unused load-buffer stretches $C580-$C5FF / $C700-$C7FF are NOT free (the band's and score's
+  sprite slots, SPRTMP / the burning glider's BURNBUF).  The files stay at BUILD_OFF + the build code (the in-place
+  unpacking needs the packed file's last few bytes to be literals: a zero tail overran).
+
+Why the others don't fit (bytes short in the worst rooms, `short2.py` method: free window after the slots minus the
+pieces; "ovl" = the overlays + the build items block run that far past $3000, where the build code starts):
+- Mad House / Combo House: -934 (a room with enemies + a window), -648, -492, ...; one room ovl +279.
+- Glass House: windows everywhere (bolts 1-1.5 KB), 5 rooms ovl +94 .. +2,164; worst -3,734.
+- Hands-off House: -415, -372, -237 and two rooms ovl +531 / +892.
+- House Full of Stuff / Next Door: -1,380 .. -15 (9 / 7 rooms).   Lumpy's Home: -909 .. -332 (6 rooms).
+- House of the Rising Sun (120 rooms): -474 (mirror + enemies), -410 (enemies + window), -314, -264, -88, -40.
+- Usher House: -944 (enemies + window + ...), -37.
+Left to try, with what each would give: the enemies' code per kind (RESETAN has all three kinds' start values: ~150
+in enemy rooms), the bolts packed (6 bytes a line now, window rooms), the always-wanted sounds (Awww 53, Beam In 103,
+bass 35 ...: ~200 bytes in every room) in PLAYCOPY / PLAYWIN's tail (74 + 68 spare bytes), the slots' slack (~25),
+the clip masks computed (MIRCOLM 80), an overlay area big enough (the build code at $C000 moved up past the load
+buffer is not possible: WIPEIN / PLAYWIN must stay below the screen).  The Rising Sun (-474 worst) needs about all of
+them.

@@ -51,27 +51,76 @@ FLY_Y = (52, 58)
 PANEL_Y = 78
 
 
+MENU_C64 = ta.MENU + ["About Glider"]
+
+
+def backdrop(art):
+    return art[200][MENU_Y0:MENU_Y0 + H, ta.X0:ta.X0 + W].astype(np.uint8).copy()
+
+
 def menu_screen(art):
-    img = art[200][MENU_Y0:MENU_Y0 + H, ta.X0:ta.X0 + W].astype(np.uint8).copy()
+    img = backdrop(art)
     centred(img, "GLIDER", 4, 4, ink=1, outline=2)
     centred(img, "Commodore 64 port by Rad Restoration (contact@radrestoration.com)", 40, 1, ink=1, outline=1)
-    items = [ta.text_mask(t, ta.SCALE_MENU) for t in ta.MENU]
-    pitch = 24
+    items = [ta.text_mask(t, ta.SCALE_MENU) for t in MENU_C64]
+    pitch = 18                                        # (4 items; the BBC's 6 have 18 too)
     tw = max(m.shape[1] for m in items)
     inner_w = ((tw + 24 + 7) // 8) * 8
     px0 = max(((W - inner_w) // 16) * 8, 8)
     pw = inner_w + 16
-    ph = 12 + pitch * len(ta.MENU)
-    ta.frame(img, px0 - 8 + 4, PANEL_Y, px0 - 8 + 4 + pw, PANEL_Y + ph)
+    ph = 12 + pitch * len(MENU_C64)
+    pl = px0 - 8 + 4
+    ta.frame(img, pl, PANEL_Y, pl + pw, PANEL_Y + ph)
     tops = []
     for i, m in enumerate(items):
         y = PANEL_Y + 8 + i * pitch
-        ta.put(img, m, px0 + 8, y + 3, 1)
+        ta.put(img, m, px0 + 8, y + 1, 1)
         tops.append(y)
     img[169:, :] = 1                                  # a black band for the hints (the floor's pattern
     centred(img, "CRSR / joystick, then RETURN", 174, 1, ink=0)   # makes text unreadable)
     centred(img, "or SPACE", 186, 1, ink=0)
-    return img, dict(bx0=px0 // 8, bx1=(px0 + inner_w) // 8 - 1, tops=tops, h=pitch - 2)
+    assert PANEL_Y + ph <= 169
+    return img, dict(bx0=px0 // 8, bx1=(px0 + inner_w) // 8 - 1, tops=tops, h=pitch,
+                     panel=(pl // 8, PANEL_Y, (pl + pw + 7) // 8 - pl // 8, ph))
+
+
+# ------------------------------------------------------------------ About (two pages: 200 lines; user 2026-12-01)
+# Page 1: PICT 229 split and stacked as on the BBC (tools/title_assets.py about_page); page 2: the icon grid with
+# its slideshow (ovl.s, title_idle.s ABSHOW) and PICT 228, the Mac's 15 px apart.
+AB_ICROW, AB_ICCOL = 6, 3             # the icon grid: cell row (line 48), byte column
+ABOUT_ICONS = 0x8E00                  # the icons unpack here ($8E00-$9FFF: free in the overlay, below bitmap A)
+
+
+def about_pages(res, sets):
+    p229 = ta.pict2.to_1bit(ta.pict2.decode(res["PICT"][229]))
+    p228 = ta.pict2.to_1bit(ta.pict2.decode(res["PICT"][228]))
+    assert not (1 - p229[:, 186]).any()
+    p1 = np.zeros((H, W), np.uint8)
+    ta.frame(p1, 0, 0, W, H, 2)
+    top = (188 - 126) // 2
+    for n, part in enumerate((p229[:, :186], p229[:, 186:])):
+        x = (W - part.shape[1]) // 2
+        p1[top + 63 * n:top + 63 * (n + 1), x:x + part.shape[1]] = part
+    centred(p1, "SPACE: next page     RUN/STOP: menu", 188, 1)
+    p2 = np.zeros((H, W), np.uint8)
+    ta.frame(p2, 0, 0, W, H, 2)
+    y, x = AB_ICROW * 8, AB_ICCOL * 8
+    p2[y:y + 96, x:x + 96] = sets[ta.AB_SET0]
+    p2[y:y + 97, x + 96 + ta.AB_GAP:x + 96 + ta.AB_GAP + 167] = p228
+    centred(p2, "SPACE: back to the menu", 188, 1)
+    return p1, p2
+
+
+# ------------------------------------------------------------------ idle tips (as the BBC's: title_assets.py)
+IDLEDATA = ABOUT_ICONS                # the pictures and tips (TIDLE) unpack here too: About reloads them
+PANELBUF = 0x5800                     # the picture under the menu panel (TPANEL), after TSPR at CSBUF
+IDLE_C64 = dict(bx=56, by=PANEL_Y + 2, wait=300, new=159,     # 30 passes a second: 10 s; the Mac's 159 DoIdles
+                tips={4: ["Steer with Z / X or a joystick", "in port 2.  RETURN: battery",
+                          "boost.  SPACE or fire: band.", "V: how the camera follows."],
+                      5: ["P will PAUSE the game when", "you're playing.  Press Q while",
+                          "paused to end the game, or", "P again to Continue."],
+                      8: ["Sound effects: the Mac's own", "sounds, played on the", "SID chip.", ""]},
+                base="IDLEDATA", inline=False)
 
 
 # ------------------------------------------------------------------ help
@@ -102,7 +151,7 @@ def help_pages(art):
         (32, "Z / X", "steer left / right"),
         (42, "or joystick 2", "left / right"),
         (52, "RETURN", "battery boost (uses energy)"),
-        (62, "SPACE", "fire a rubber band"),
+        (62, "SPACE or fire", "fire a rubber band"),
         (72, "P", "pause;  Q while paused: quit"),
         (92, None, "Fly out of each room by its open left or"),
         (102, None, "right side, or take the stairs and ducts."),
@@ -147,6 +196,29 @@ def main():
     art = rr.load_art()
     menu, bar = menu_screen(art)
     save("TMENU", menu)
+    res = ta.rez.load()
+    sets = ta.about_icons(res)
+    a1, a2 = about_pages(res, sets)
+    save("TABOUT1", a1)
+    save("TABOUT2", a2)
+    open(os.path.join(OVL, "TABICN"), "wb").write(lzsa2.pack(ta.icons_blob(sets)))
+    idle, idle_L = ta.idle_data(art, res, 0, IDLE_C64)
+    assert IDLEDATA + len(idle) <= 0xA000
+    open(os.path.join(OVL, "TIDLE"), "wb").write(lzsa2.pack(idle))
+    pb = ta.panel_back(backdrop(art), bar)
+    assert PANELBUF + len(pb) <= 0x6200
+    open(os.path.join(OVL, "TPANEL"), "wb").write(lzsa2.pack(pb))
+    sheet = []                                        # previews: each tip on the menu (enemies: 1st frame)
+    for mode in range(1, 12):
+        model = ta.IdleModel(art, res, menu.copy(), bar, IDLE_C64, backdrop(art))
+        model.new_mode(mode)
+        if mode < 4:
+            model.animate()
+        sheet.append(model.img)
+    rows = [np.hstack(sheet[i:i + 4] + [np.zeros_like(menu)] * (4 - len(sheet[i:i + 4]))) for i in (0, 4, 8)]
+    from PIL import Image
+    Image.fromarray(((1 - np.vstack(rows)) * 255).astype(np.uint8)).save(os.path.join(OUT, "preview_TIDLE.png"))
+    c0, y0, wb, h = bar["panel"]
     pages = help_pages(art)
     for i, p in enumerate(pages, 1):
         save(f"THELP{i}", p)
@@ -169,14 +241,25 @@ def main():
     assert len(blob) == 512
     open(os.path.join(OVL, "TSPR"), "wb").write(bytes(blob))
     L = ["; generated by tools/c64_ovl_assets.py - do not edit",
-         f"MENU_N = {len(ta.MENU)}",
+         f"MENU_N = {len(MENU_C64)}",
          f"MENU_BX0 = {bar['bx0']}",
          f"MENU_BX1 = {bar['bx1']}",
          f"MENU_H = {bar['h']}",
          f"HELP_N = {len(pages)}",
          ".macro MENUTOPS",
          "MENU_TOPS:      .byte " + ",".join(str(t) for t in bar["tops"]),
-         ".endmacro"]
+         ".endmacro",
+         f"ABOUT_ICONS = ${ABOUT_ICONS:04X}            ; the About page's icons (4 sets x 9 x 128 bytes) unpack here",
+         f"ABOUT_ICROW = {AB_ICROW}",
+         f"ABOUT_ICCOL = {AB_ICCOL}",
+         f"ABOUT_SET0 = {ta.AB_SET0}",
+         f"IDLEDATA = ${IDLEDATA:04X}               ; TIDLE unpacks here",
+         f"IDLE_PANEL = ${PANELBUF:04X}             ; TPANEL: the picture under the menu panel, rows of bytes",
+         f"IDLE_PC = {c0}", f"IDLE_PY = {y0}", f"IDLE_PW = {wb}", f"IDLE_PH = {h}"]
+    L += [l for l in idle_L if not l.startswith(("IDLE_EC", "IDLE_EW", "IDLE_EH", "IDLE_EV", "IDLE_F", "IDLE_O",
+                                                 "IDLE_T", ";"))]
+    L += [".macro IDLETABLES"] + [l for l in idle_L if l.startswith(("IDLE_EC", "IDLE_EW", "IDLE_EH", "IDLE_EV",
+                                                                     "IDLE_F", "IDLE_O", "IDLE_T"))] + [".endmacro"]
     for n, (wb, h, off) in enumerate(consts):
         L += [f"SPR{n}_H = {h}", f"SPR{n}_Y = {FLY_Y[n]}"]
     open(os.path.join(OUT, "title_data.inc"), "w").write("\n".join(L) + "\n")

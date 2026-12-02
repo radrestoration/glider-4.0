@@ -50,6 +50,7 @@ help: ## list the targets (this)
 data: $(DATA_DONE) ## shared disc data for HOUSE (default "The House") -> build/data/
 $(DATA_DONE): $(DATA_TOOLS)
 	$(PYTHON) tools/make_data.py "$(HOUSE)"
+	$(PYTHON) tools/make_data.py --all
 
 # ---- BBC Master
 build/bbc/bbc_data.inc: tools/bbc_assets.py $(DATA_TOOLS) $(DATA_DONE)
@@ -69,7 +70,7 @@ $(BBC_PRG): $(CORE) $(BBC_SRC) $(DATA_DONE) build/bbc/bbc_data.inc build/bbc/sou
 build/bbc/title_zp.inc: $(BBC_PRG) tools/title_zp.py
 	$(PYTHON) tools/title_zp.py build/bbc/glider.dbg $@
 
-build/bbc/title_data.inc: tools/title_assets.py tools/font.py tools/lzsa2.py $(DATA_DONE)
+build/bbc/title_data.inc: tools/title_assets.py tools/font.py tools/lzsa2.py $(DATA_DONE) build/bbc/bbc_data.inc
 	$(PYTHON) tools/title_assets.py
 
 bbc-title: $(BBC_TITLE) ## BBC title program (build/bbc/TITLE: menu, high scores, help; chains the game)
@@ -79,7 +80,7 @@ $(BBC_TITLE): $(BBC_SRC) source/platform/bbc/title/title.s source/platform/bbc/t
 	$(LD65) -C source/platform/bbc/title/title.cfg --dbgfile build/bbc/title.dbg \
 	    -m build/bbc/title.map -o $@ build/bbc/title.o
 
-bbc-disk: $(BBC_DISC) ## BBC double-sided .dsd: title, program, sprites, rooms (side 0), backgrounds (side 2)
+bbc-disk: $(BBC_DISC) ## BBC double-sided .dsd discs: the program on each, every house (glider-bbc.dsd, -2 .. -6)
 $(BBC_DISC): $(BBC_PRG) $(BBC_TITLE) source/platform/bbc/make_disc.py
 	$(PYTHON) source/platform/bbc/make_disc.py $@
 
@@ -107,11 +108,11 @@ build/c64/c64_data.inc: tools/c64_assets.py tools/make_data.py tools/render_room
 
 c64: $(C64_PRG) ## C64 program (prototype)
 # (no -t c64: strings stay ASCII for the strip font; disc names are plain capitals)
-C64_SHARED := $(addprefix source/platform/bbc/,gfx.inc gfx.s scores.s gover.s title_loop.s title_bar.s title_spr.s)
+C64_SHARED := $(addprefix source/platform/bbc/,gfx.inc gfx.s scores.s gover.s title_loop.s title_bar.s title_spr.s title_idle.s title_idle.inc)
 build/c64/ovl_data.inc: tools/c64_ovl_assets.py tools/title_assets.py tools/font.py tools/lzsa2.py $(DATA_DONE)
 	$(PYTHON) tools/c64_ovl_assets.py
 
-build/c64/sound_data.inc build/c64/sound_ids.inc &: tools/c64_sound.py tools/sound_synth.py tools/sound_extract.py
+build/c64/sound_data.inc build/c64/sound_ids.inc build/c64/sndcommon.bin &: tools/c64_sound.py tools/sound_synth.py tools/sound_extract.py
 	$(PYTHON) tools/c64_sound.py
 
 $(C64_PRG): $(CORE) $(C64_SRC) $(DATA_DONE) build/c64/c64_data.inc build/c64/ovl_data.inc build/c64/sound_data.inc $(C64_SHARED)
@@ -121,7 +122,7 @@ $(C64_PRG): $(CORE) $(C64_SRC) $(DATA_DONE) build/c64/c64_data.inc build/c64/ovl
 	$(LD65) -C source/platform/c64/link.cfg -m build/c64/glider.map --dbgfile build/c64/glider.dbg -o $@ build/c64/glider.o
 
 C64_D81 := build/glider-c64.d81
-c64-disk: $(C64_D81) ## C64 disc: .d81 (whole house)
+c64-disk: $(C64_D81) ## C64 discs: .d81 (The House), and one for every other house that fits (glider-c64-<house>.d81)
 $(C64_D81): $(C64_PRG) source/platform/c64/make_disc.py
 	$(PYTHON) source/platform/c64/make_disc.py $(C1541) $(C64_D81)
 
@@ -148,7 +149,7 @@ build/zip/glider-c64.zip: $(C64_D81) run-c64.sh tools.cfg.tmpl README.md
 $(ZIPS):
 	@mkdir -p build/zip
 	@rm -f $@
-	$(ZIP) -j -X $@ $^
+	$(ZIP) -j -X $@ $^ $(if $(findstring bbc,$@),$(sort $(wildcard build/glider-bbc-*.dsd)),$(sort $(wildcard build/glider-c64-*.d81)))
 
 # --- Releases (the same rules as ../undead) ------------------------------
 # make release                  the release zips, named with the version, plus VERSION.txt inside

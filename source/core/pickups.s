@@ -222,7 +222,9 @@ REMOVEITEM:
         sta SH
         lda #6
         jsr ADDSRC
+.ifndef ITEMS_SPLIT
         jsr SKIPWH              ; past the 'with' bytes
+.endif
         lda T5
         cmp T2
         beq @put
@@ -500,6 +502,7 @@ TIMEBONUS:
         inc SUPP+2
 :       lda #50                 ; shown in the strip for 2 s
         sta BONUST
+        BONUSBOX                ; (BBC: the Mac's box instead)
 @none:  rts
 
 ; the rest of an update: cycle objects, loop counter, score odometer, time bonus message

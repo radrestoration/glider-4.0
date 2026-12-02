@@ -756,13 +756,8 @@ OB_PLACE:
         lda SPT+1
         sbc OB_VX8+1
         sta SPT+1
-        clc
-        lda SPT
-        adc #24
-        sta SPT
-        bcc :+
-        inc SPT+1
-:       jsr SETX
+        jsr ADD24
+        jsr SETX
         sec
         lda OB_PY
         sbc OB_VY8

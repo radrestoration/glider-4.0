@@ -823,6 +823,22 @@ ADDSRC: clc
 BUILDCODE
 ; collectibles still in the room: write their 'as drawn' bytes (group file copy)
 ITEMS_R:
+.ifdef ITEMS_SPLIT
+        clc                     ; (the C64: the 'with' bytes are only needed here: item headers + 'with' bytes in a block
+        lda RECORD+R_DARK       ;  behind the dark overlay, the room's items block keeps the headers + 'without' bytes)
+        adc RECORD+R_DARK+3
+        sta SRC
+        lda RECORD+R_DARK+1
+        adc RECORD+R_DARK+4
+        sta SRC+1
+        clc
+        lda SRC
+        adc #<LOADBUF
+        sta SRC
+        lda SRC+1
+        adc #>LOADBUF
+        sta SRC+1
+.else
         clc
         lda RECORD+R_ITEMS
         adc #<LOADBUF
@@ -830,6 +846,7 @@ ITEMS_R:
         lda RECORD+R_ITEMS+1
         adc #>LOADBUF
         sta SRC+1
+.endif
         lda RECORD+R_ITEMS+3    ; block length 0: none
         ora RECORD+R_ITEMS+4
         bne :+
@@ -894,10 +911,14 @@ ITEMS_R:
         inc CC_COL
         dec CJ
         bne @c
+.ifndef ITEMS_SPLIT
         jsr SKIPWH              ; past the 'without' bytes
+.endif
         jmp @nexti
 @skip:  jsr SKIPWH
+.ifndef ITEMS_SPLIT
         jsr SKIPWH
+.endif
 @nexti: dec T6
         jmp @item
 @rts:   rts

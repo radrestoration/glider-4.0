@@ -443,14 +443,12 @@ BURNSHRED:
         stx FORVEL
         jsr SEARCH
         jsr MOVEGLIDER
-        sec                     ; TickCount > timeStamp -> fade out
+        sec                     ; TickCount > timeStamp -> fade out (the 16-bit difference's sign: GTICK wraps)
         lda BURNT
         sbc GTICK
         lda BURNT+1
         sbc GTICK+1
-        bvc :+
-        eor #$80
-:       bpl @rts
+        bpl @rts
         SOUND 1
         lda #M_FADEOUT
         sta MODE

@@ -13,6 +13,7 @@ Outputs to build/data/ (k = house file in the chain, 0 = the one named):
   Hk         house header (HDR_SIZE bytes, loaded at source/core/vars.s HDR): rooms,
              next file follows (0/1), per room (40) ROOMBG, ROOMCOND, ROOMTILES (the
              8 tileOrder panels, 3 bits each, in 3 bytes)
+  windows.json  per house file, per room: the window object (l, t, r, b, isOn) for the lightning, or null
   SCORES     the first file's high scores (houseRec hiScores / hiLevel / hiName /
              hiRoom), 20 x 56 bytes: score (4), rooms passed (2), name, room name
              (each a length byte + 24 characters)
@@ -49,6 +50,7 @@ Item block: count, then per item: object index (1-16), byte column, top line (wo
   width (byte columns), height, then width*height bytes as drawn and width*height
   bytes with this item removed (both column-major).
 """
+import json
 import os
 import struct
 import sys
@@ -454,6 +456,17 @@ def chain(first):
     return out
 
 
+def window_of(room):
+    """the room's window for the lightning (FrameWindow; the last window object wins, as windowRgn): its
+    boundRect l t r b and isOn, or None (platform data: build/data/windows.json, the BBC's bbc_assets.py)"""
+    w = None
+    for o in room["objects"][:room["nobj"]]:
+        if o["kind"] == 37:
+            t, l, b, r = o["rect"]
+            w = [l, t, r, b, int(bool(o["isOn"]))]
+    return w
+
+
 def tiles(order):
     """tileOrder (8 panels 0-7) -> 3 bytes, panel 0 in the low bits"""
     assert all(0 <= t <= 7 for t in order), order
@@ -492,7 +505,49 @@ def scores(path):
     return bytes(out)
 
 
+# Every house (the BBC's house discs, 2026-12-01; user: all the houses, a menu, BBC first): the first file of each
+# chain, in the title menu's order.  Duplicates left out: House of the Rising Sun 1 (= House of the Rising Sun).
+CHAINS = ["The House", "Mad House", "Glass House", "Hands-off House", "House Full of Stuff",
+          "House Full of Stuff Next Door", "House of Doom", "House of the Rising Sun", "Lumpy's Home", "Usher House",
+          "Combo House"]
+ALL_OUT = os.path.join(OUT, "houses")
+
+
+def build_all(art):
+    """build/data/houses/<c>/ per chain c: R<k><rr> one room per file (the record at 0, its data after it), H<k>,
+    SCORES (the chain's first file's high scores), windows.json, kinds.json, chain.json (the files' names)"""
+    sizes = {}
+    for c, hname in enumerate(CHAINS):
+        d = os.path.join(ALL_OUT, str(c))
+        os.makedirs(d, exist_ok=True)
+        for f in os.listdir(d):
+            os.remove(os.path.join(d, f))
+        houses = chain(hname)
+        wins, kinds, biggest = {}, {}, 0
+        for k, (name, h) in enumerate(houses):
+            for r, room in enumerate(h["rooms"][:h["nrooms"]]):
+                ovl = bytearray(256)
+                rec, info = build_room(room, art, ovl)
+                ovl[0:256] = rec
+                assert len(ovl) <= 0x2800, f"{name} room {r + 1}: {len(ovl)} bytes"
+                biggest = max(biggest, len(ovl))
+                open(os.path.join(d, f"R{k}{r:02d}"), "wb").write(bytes(ovl))
+            open(os.path.join(d, f"H{k}"), "wb").write(header(h, k + 1 < len(houses), art))
+            wins[k] = [window_of(r) for r in h["rooms"][:h["nrooms"]]]
+            kinds[k] = [sorted({o["kind"] for o in r["objects"][:r["nobj"]]}) for r in h["rooms"][:h["nrooms"]]]
+        open(os.path.join(d, "SCORES"), "wb").write(scores(os.path.join(ROOT, "Houses", hname)))
+        for fn, obj in (("windows.json", wins), ("kinds.json", kinds), ("chain.json", [n for n, _ in houses])):
+            with open(os.path.join(d, fn), "w") as f:
+                json.dump(obj, f)
+        sizes[hname] = (len(houses), sum(h["nrooms"] for _, h in houses), biggest)
+    for hname, (nf, nr, big) in sizes.items():
+        print(f"  {hname}: {nf} files, {nr} rooms, biggest room file {big} bytes")
+
+
 def main():
+    if sys.argv[1:2] == ["--all"]:
+        build_all(rr.load_art())
+        return
     hname = sys.argv[1] if len(sys.argv) > 1 else "The House"
     os.makedirs(OUT, exist_ok=True)
     art = rr.load_art()
@@ -505,6 +560,7 @@ def main():
         if f[:1] in "GH" and f[1:].isdigit():
             os.remove(os.path.join(OUT, f))
     biggest = 0
+    wins, kinds = {}, {}
     for k, (name, h) in enumerate(houses):
         for g in range(0, h["nrooms"], 2):
             ovl = bytearray(512)
@@ -518,7 +574,13 @@ def main():
             biggest = max(biggest, len(ovl))
             open(os.path.join(OUT, f"G{k}{g // 2:02d}"), "wb").write(bytes(ovl))
         open(os.path.join(OUT, f"H{k}"), "wb").write(header(h, k + 1 < len(houses), art))
+        wins[k] = [window_of(r) for r in h["rooms"][:h["nrooms"]]]
+        kinds[k] = [sorted({o["kind"] for o in r["objects"][:r["nobj"]]}) for r in h["rooms"][:h["nrooms"]]]
     open(os.path.join(OUT, "SCORES"), "wb").write(scores(os.path.join(ROOT, "Houses", hname)))
+    with open(os.path.join(OUT, "windows.json"), "w") as f:
+        json.dump(wins, f)
+    with open(os.path.join(OUT, "kinds.json"), "w") as f:      # (the C64's room files: which sounds a room needs)
+        json.dump(kinds, f)
     print(f"chain: {', '.join(n for n, _ in houses)}; biggest group file {biggest} bytes")
 
     L = ["; generated by tools/make_data.py - do not edit (shared by all platforms)",

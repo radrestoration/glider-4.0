@@ -800,7 +800,7 @@ WAITKEY:
 ; The picture (TCLOSE) is unpacked into bank 4 and is what everything is erased from; the
 ; sprites (TCSPR: mask and data rows, not shifted) are loaded to CSBUF and shifted as they go.
 .ifndef PLATFORM_C64
-CSBUF   = $4C00
+CSBUF   = $4C10                 ; (TCSPR, 3,036 bytes: to &57EB; make_disc.py checks it ends by &5800)
 .assert __GOVERB_RUN__+__GOVERB_SIZE__ <= CSBUF, error, "the overlay's variables run into CSBUF"
 .endif
 
@@ -1382,16 +1382,6 @@ CASTBOLT:
         sta BOLTX1
         rts
 
-.ifndef PLATFORM_C64
-; the fault catcher's entry (far7.s CHAIN7 / CATCH7): BRKV points here until the title chains the game; at &4090+
-; (GOVERD) it stays intact while the title runs (title below &2E06, TSPR &3000-&3397, its packed screens from &50DF)
-.segment "GOVERD"
-CATCHS: lda #7
-        sta ROMSEL_SH
-        sta ROMSEL
-        jmp CATCH7
-.segment "GOVER"
-.endif
 
 
 .include "gfx.s"

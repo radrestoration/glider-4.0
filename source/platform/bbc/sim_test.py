@@ -15,6 +15,7 @@ usage: sim_test.py [rooms to check in step 1, e.g. 1-40] [updates in step 2]
 """
 import os
 import re
+import struct
 import sys
 
 import numpy as np
@@ -76,11 +77,17 @@ class Master:
         t[0xFFF1] = self.osword
         t[0xFFF7] = self.oscli
         t[0xFFDD] = self.osfile
+        t[0xFFCE] = self.osfind                         # the house files (far7.s HOPEN / HROOM, gover.s scores)
+        t[0xFFDA] = self.osargs
+        t[0xFFD7] = self.osbget
+        t[0xFFD4] = self.osbput
+        self.files, self.chans, self.opened = {}, {}, []
         self.keys = set()
         self.loads = []
         self.sn = []
         self.ula = []
         self.sn_data = 0
+        self.watch = {}
 
     def page(self, n):
         m = self.c.m
@@ -164,11 +171,58 @@ class Master:
         m[addr:addr + len(d)] = d
         self.loads.append(name)
 
+    def osfind(self, c):
+        """A = $40 / $80 / $C0: open the CR-ended name at X/Y (build/bbc/houses/<name>: a copy, writes stay here)
+        -> A = handle; A = 0: close channel Y"""
+        m = c.m
+        if c.a == 0:
+            self.chans.pop(c.y, None)
+            return
+        p = c.x | (c.y << 8)
+        name = bytes(m[p:p + 12]).split(b"\r")[0].decode().split(".")[-1]
+        if name not in self.files:
+            path = os.path.join(B, "bbc", "houses", name)
+            if not os.path.exists(path):
+                c.a = 0
+                return
+            self.files[name] = bytearray(open(path, "rb").read())
+        h = next(i for i in range(17, 22) if i not in self.chans)
+        self.chans[h] = [name, 0]
+        self.opened.append(name)
+        c.a = h
+
+    def osargs(self, c):
+        ch = self.chans[c.y]
+        if c.a == 1:
+            ch[1] = int.from_bytes(bytes(c.m[c.x:c.x + 4]), "little")
+        elif c.a == 0:
+            c.m[c.x:c.x + 4] = ch[1].to_bytes(4, "little")
+
+    def osbget(self, c):
+        name, ptr = self.chans[c.y]
+        f = self.files[name]
+        if ptr >= len(f):
+            c.c = 1
+            c.a = 0xFE
+            return
+        c.a = f[ptr]
+        c.c = 0
+        self.chans[c.y][1] = ptr + 1
+
+    def osbput(self, c):
+        name, ptr = self.chans[c.y]
+        f = self.files[name]
+        if ptr >= len(f):
+            f.extend(bytes(ptr + 1 - len(f)))
+        f[ptr] = c.a
+        self.chans[c.y][1] = ptr + 1
+
     def flip(self):
         """what FLIPNOW does at a vsync"""
         m, L = self.c.m, self.L
         self.crtc[12], self.crtc[13] = m[L["PEND_HI"]], m[L["PEND_LO"]]
         self.d = m[L["PEND_D"]]
+        m[0xFE34] = (m[0xFE34] & 0xFE) | self.d          # (FLIPNOW: ACCCON's D bit, read back by later read-modify-writes)
         m[L["LASTFLIP"]] = m[L["TICKS"]]
         m[L["PENDING"]] = 0
 
@@ -188,6 +242,8 @@ class Master:
                 c.m[self.L["SNDNEW"]] = c.m[self.L["SNDCUR"]] = 0
             if c.pc == fadewait:                    # (the fades wait for vsyncs)
                 c.m[self.L["TICKS"]] = (c.m[self.L["TICKS"]] + 1) & 0xFF
+            if self.watch and c.pc in self.watch:   # (tests: a callback at an address)
+                self.watch[c.pc]()
             if c.cycles - start > limit:
                 raise RuntimeError("runaway at $%04X" % c.pc)
 
@@ -200,6 +256,17 @@ class Master:
         c.pc = addr
         n = self.run_until(s)
         c.pc = saved
+        return n
+
+    def far(self, addr):
+        """call far code (bank 7 below &A400, else bank 5) with its bank paged, as FARJSR would"""
+        m, rom = self.c.m, self.rom
+        bank = 7 if addr < 0xA400 else 5
+        self.page(bank)
+        m[self.L["CURBANK"]] = bank
+        n = self.call(addr)
+        self.page(rom)
+        m[self.L["CURBANK"]] = rom
         return n
 
     def b(self, name, i=0):
@@ -273,7 +340,7 @@ def model(sim, art, room):
                 rx = gx - 16 + xx
                 if x0 <= rx < x1 and masks[t + yy, l + xx]:
                     v[ry, rx] = sheet[t + yy, l + xx]
-    put(SHADO[0 if sim.b("ISRIGHT") else 1], gx, FLOORY)
+    put(SHADO[0 if sim.b("ISRIGHT") else 1], gx, min(FLOORY, sim.b("CAMY") * 8 + 245))   # (the height cue)
     if mode in (1, 2):
         # the port draws the fade as glider mask AND the 8x8 pattern (make_data.py
         # fade_patterns); that equals the Mac's fade masks except one stray pixel in
@@ -552,7 +619,7 @@ def keys_test(sim):
         for i, bit in enumerate((1, 2, 4, 8)):
             sim.keys = {keys[i]}
             m[L["KEYS_NOW"]] = 0xFF
-            sim.call(L["KEYS"])
+            sim.far(L["KEYS"])
             if m[L["KEYS_NOW"]] != bit:
                 errs.append(f"keys {[hex(k) for k in keys]}: key {i} gave {m[L['KEYS_NOW']]}, want {bit}")
     sim.keys = set()
@@ -561,59 +628,321 @@ def keys_test(sim):
     return 1 if errs else 0
 
 
+def b7get(sim, name, i=0):
+    return sim.bank(7)[sim.L[name] - 0x8000 + i]
+
+
+def b7set(sim, name, v, i=0):
+    a = sim.L[name] + i
+    if sim.rom == 7:
+        sim.c.m[a] = v
+    else:
+        sim.banks[7][a - 0x8000] = v
+
+
+WININFO = 0xA3F0
+
+
+def bolt_model(sim):
+    """far7.s BOLTDRAW in Python: the bolt WHICH (BOLTS), PenSize(2, 2) along each segment (Bresenham), Move(0, 2)
+    after each, pixels clipped to the panes (WININFO) and the window -> set of window (x, y)"""
+    bk = sim.bank(7)
+    w16 = lambda a: struct.unpack_from("<h", bk, a - 0x8000)[0]
+    panes = [tuple(w16(WININFO + 8 * p + 2 * i) for i in range(4)) for p in range(2)]
+    which = b7get(sim, "WHICH")
+    j = [(w16(sim.L["BOLTS"] + 32 * which + 4 * k), w16(sim.L["BOLTS"] + 32 * which + 4 * k + 2)) for k in range(8)]
+    cx, cy = sim.b("CAMX") * 8, sim.b("CAMY") * 8
+    out = set()
+
+    def pen(x, y):
+        for yy in (y, y + 1):
+            if not cy + 8 <= yy <= cy + 255:
+                continue
+            for l, t, r, b in panes:
+                if t <= yy < b:
+                    for xx in (x, x + 1):
+                        if max(l, cx) <= xx <= min(r - 1, cx + 319):
+                            out.add((xx - cx, yy - cy))
+                    break
+    bx, by = j[0]
+    for k in range(1, 8):
+        x1, y1 = j[k]
+        dx, sx = abs(x1 - bx), (1 if x1 >= bx else -1)
+        dy = max(y1 - by, 0)
+        n = max(dx, dy)
+        err = n // 2
+        x, y = bx, by
+        while True:
+            pen(x, y)
+            if n == 0:
+                break
+            n -= 1
+            if dx >= dy:
+                x += sx
+                err -= dy
+                if err < 0:
+                    y += 1
+                    err += dx
+            else:
+                y += 1
+                err -= dx
+                if err < 0:
+                    x += sx
+                    err += dy
+        bx, by = x1, y1 + 2
+    return out, panes, j
+
+
 def storm_test(sim):
-    """a room with a window (The House room 5): HASWIN, the first flash scheduled 120-240 ticks on; then four updates:
-    paper / ink swapped, as before, swapped, as before + the thunder; a room without a window: nothing"""
+    """the windows' lightning (far7.s): a room with a window (The House room 5): HASWIN, the first flash 120-240 ticks
+    on; at the flash three bolts are made inside the panes' union (joints 1-7 strictly inside, y = top + tempInt * j);
+    the frames of phases 1 and 3 show the bolt (pixel-exact against bolt_model: white in the panes), 2 and 4 the room
+    as it was, and after phase 4 the panes are put back in both buffers; the thunder after phase 4; no palette
+    change; a room without a window: nothing"""
     L, m = sim.L, sim.c.m
     errs = []
     ids = snd_ids()
-    swapped = [0x07 + 0x10 * i for i in range(8)] + [0x80 + 0x10 * i for i in range(8)]
-    normal = [0x10 * i for i in range(8)] + [0x87 + 0x10 * i for i in range(8)]
-    rom = sim.rom
+    m[L["ROOM"]] = 1
+    sim.call(L["NEWGAME"])
+    sim.keys = set()
     for room, win in ((1, 0), (5, 1)):
         m[L["ROOM"]] = room
         m[L["GTICK"]] = m[L["GTICK"] + 1] = 0
         sim.call(L["BUILDROOM"])
         if m[L["HASWIN"]] != win:
             errs.append(f"room {room}: HASWIN {m[L['HASWIN']]}")
+        for name, v in (("GX", 300), ("GY", 250)):              # the glider away from the window
+            m[L[name]], m[L[name] + 1] = v & 0xFF, v >> 8
+        m[L["PAUSED"]] = 0
+        for _ in range(6):
+            frame(sim)
+        m[L["PAUSED"]] = 1                                     # (frames without logic: STORM by hand)
         m[L["ROOMON"]] = 1
+        for _ in range(2):
+            frame(sim)
+        ref = [None, None]
+        for _ in range(2):
+            frame(sim)
+            ref[sim.d] = sim.displayed()
+        if not win:
+            m[L["GTICK"]] = m[L["GTICK"] + 1] = 255
+            sim.far(L["STORM"])
+            if b7get(sim, "STPH"):
+                errs.append("a flash in a room without a window")
+            continue
+        stwt = b7get(sim, "STWT") | b7get(sim, "STWT", 1) << 8
+        if not 120 <= stwt <= 240:
+            errs.append(f"first flash at tick {stwt}")
+        m[L["GTICK"]] = m[L["GTICK"] + 1] = 0                  # the bolt's table is made while waiting (8 updates)
+        for _ in range(10):
+            sim.far(L["STORM"])
+        if b7get(sim, "STPH") or b7get(sim, "BSTATE") != 8:
+            errs.append(f"waiting: phase {b7get(sim, 'STPH')}, table state {b7get(sim, 'BSTATE')}")
+        m[L["GTICK"]], m[L["GTICK"] + 1] = stwt & 255, stwt >> 8         # not yet (> only)
+        sim.far(L["STORM"])
+        if b7get(sim, "STPH"):
+            errs.append("a flash at the time itself")
+        m[L["GTICK"]] = (stwt + 1) & 255
+        m[L["GTICK"] + 1] = (stwt + 1) >> 8
         sim.ula.clear()
         m[L["SNDNEW"]] = 0
-        if win:
-            sim.page(7)
-            m[L["CURBANK"]] = 7
-            stwt = m[L["STWT"]] | m[L["STWT"] + 1] << 8
-            if not 120 <= stwt <= 240:
-                errs.append(f"first flash at tick {stwt}")
-            m[L["GTICK"]], m[L["GTICK"] + 1] = stwt & 255, stwt >> 8         # not yet (> only)
-            sim.call(L["STORM"])
-            if sim.ula:
-                errs.append("a flash at the time itself")
-            m[L["GTICK"]] = (stwt + 1) & 255
-            m[L["GTICK"] + 1] = (stwt + 1) >> 8
-            seq = []
-            for k in range(5):
-                sim.ula.clear()
-                sim.call(L["STORM"])
-                seq.append(list(sim.ula))
-            sim.page(rom)
-            m[L["CURBANK"]] = rom
-            if seq[:4] != [swapped, normal, swapped, normal] or seq[4]:
-                errs.append("flash sequence: " + str([s[:2] for s in seq]))
-            if m[L["SNDNEW"]] != ids[17]:
-                errs.append("no thunder")
+        bolt, panes, joints = None, None, None
+        for ph in range(1, 7):
+            sim.far(L["STORM"])
+            stph = b7get(sim, "STPH")
+            if stph != (ph if ph <= 4 else 0):
+                errs.append(f"update {ph}: phase {stph}")
+            if ph == 1:
+                bolt, panes, joints = bolt_model(sim)
+                ul, ur = min(p[0] for p in panes), max(p[2] for p in panes)
+                ut, ub = min(p[1] for p in panes), max(p[3] for p in panes)
+                ti = (ub - ut) // 7
+                bk = sim.bank(7)
+                for bn in range(3):
+                    js = [struct.unpack_from("<hh", bk, L["BOLTS"] - 0x8000 + 32 * bn + 4 * k) for k in range(8)]
+                    if not ul <= js[0][0] < ur or js[0][1] != ut:
+                        errs.append(f"bolt {bn} joint 0 {js[0]}")
+                    for k in range(1, 8):
+                        if not ul < js[k][0] < ur or js[k][1] != ut + ti * k:
+                            errs.append(f"bolt {bn} joint {k} {js[k]} (union {ul}-{ur}, tempInt {ti})")
+                        if abs(js[k][0] - js[k - 1][0]) > 2 * ti:
+                            errs.append(f"bolt {bn} joint {k}: step over 2 tempInt")
+                if len(bolt) < 50:
+                    errs.append(f"the bolt has {len(bolt)} visible pixels")
+            frame(sim)
+            got = sim.displayed()
+            want = ref[sim.d].copy()
+            if ph in (1, 3):
+                for x, y in bolt:
+                    want[y, x] = 0
+            d = got[8:] != want[8:]
+            if d.any():
+                ys, xs = np.nonzero(d)
+                errs.append(f"phase {ph}: {d.sum()} px differ at x {xs.min()}-{xs.max()}, y {ys.min() + 8}-{ys.max() + 8}")
+            if ph == 5 and m[L["SNDNEW"]] != ids[17]:
+                errs.append("no thunder after phase 4")
+        # a second flash (another bolt: its table is made again while waiting)
+        stwt = b7get(sim, "STWT") | b7get(sim, "STWT", 1) << 8
+        m[L["GTICK"]], m[L["GTICK"] + 1] = (stwt + 1) & 255, (stwt + 1) >> 8
+        for k in range(12):
+            sim.far(L["STORM"])
+            if b7get(sim, "STPH"):
+                break
+        if b7get(sim, "STPH") != 1:
+            errs.append("no second flash")
         else:
-            sim.page(7)
-            m[L["CURBANK"]] = 7
-            m[L["GTICK"]] = m[L["GTICK"] + 1] = 255
-            sim.call(L["STORM"])
-            sim.page(rom)
-            m[L["CURBANK"]] = rom
-            if sim.ula:
-                errs.append("a flash in a room without a window")
+            bolt2, _, _ = bolt_model(sim)
+            frame(sim)
+            want = ref[sim.d].copy()
+            for x, y in bolt2:
+                want[y, x] = 0
+            if (sim.displayed()[8:] != want[8:]).any():
+                errs.append(f"second flash (bolt {b7get(sim, 'WHICH')}): {(sim.displayed()[8:] != want[8:]).sum()} px differ")
+            for _ in range(4):
+                sim.far(L["STORM"])
+                frame(sim)
+        if sim.ula:
+            errs.append("the palette changed")
+        m[L["PAUSED"]] = 0
     m[L["ROOM"]] = 1
     sim.call(L["BUILDROOM"])
     print("storm:", "PASS" if not errs else "FAIL: " + "; ".join(errs[:5]))
+    return 1 if errs else 0
+
+
+def wipe_test(sim):
+    """room changes (far7.s FADEOUT / WIPEIN): AdvanceARoom / RetreatARoom / UpAFlight / DownAFlight keep the old room on
+    the screen and wipe the new one in, a band a vsync (columns right to left / left to right, rows top down / bottom
+    up) with the black line at the band's edge - every step pixel-exact against old / new / line; the light switch
+    (the same room built again) and Transport cut straight to the new room; no palette change in any of them"""
+    L, m = sim.L, sim.c.m
+    errs = []
+    m[L["ROOM"]] = 1
+    sim.call(L["NEWGAME"])
+    sim.keys = set()
+    # (name, room before, call, target, steps)
+    cases = [("forward", 1, "ADVANCE", None, 20), ("backward", 2, "RETREAT", None, 20),
+             ("up", 3, "UPFLIGHT", 12, 16), ("down", 12, "DOWNFLIGHT", 3, 16),
+             ("light", 5, "BUILDROOM", None, 0), ("transport", 5, "TRANSPORT", 9, 0)]
+    for name, before, call, target, steps in cases:
+        m[L["ROOM"]] = before
+        sim.call(L["BUILDROOM"])
+        for nm, v in (("GX", 200), ("GY", 200)):
+            m[L[nm]], m[L[nm] + 1] = v & 0xFF, v >> 8
+        for _ in range(8):
+            frame(sim)
+        m[L["LOOPS"]] = m[L["LOOPS"] + 1] = 255                # (no time bonus box)
+        sim.ula.clear()
+        if target is not None:
+            sim.c.a, sim.c.x = target, 0
+        sim.call(L[call])
+        old = sim.displayed()
+        shots = []
+        sim.watch = {L["WAITV"]: lambda: shots.append(sim.displayed())}
+        sim.run_until(L["LOOP"])
+        sim.watch = {}
+        last = sim.displayed()
+        sim.c.m[L["TICKS"]] = (sim.b("TICKS") + 2) & 0xFF
+        sim.flip()
+        new = sim.displayed()
+        if sim.ula:
+            errs.append(f"{name}: the palette changed")
+        if len(shots) != steps:
+            errs.append(f"{name}: {len(shots)} wipe steps, want {steps}")
+            continue
+        # shot k is taken before band k is copied: bands 0 .. k-1 are new, the line of band k-1 is drawn
+        for k in range(steps + 1):
+            got = shots[k] if k < steps else last
+            want = old.copy()
+            if name == "forward":
+                c0 = 40 - 2 * k
+                want[:, c0 * 8:] = new[:, c0 * 8:]
+                if 0 < k < steps + 1 and c0 > 0:
+                    want[8:, c0 * 8 - 1] = 1
+            elif name == "backward":
+                c1 = 2 * k
+                want[:, :c1 * 8] = new[:, :c1 * 8]
+                if k > 0 and c1 < 40:
+                    want[8:, c1 * 8] = 1
+            elif name == "up":
+                r1 = 2 * k
+                want[:r1 * 8] = new[:r1 * 8]
+                if k > 0 and r1 < 32:
+                    want[r1 * 8] = 1
+            else:
+                r0 = 32 - 2 * k
+                want[r0 * 8:] = new[r0 * 8:]
+                if k > 0 and r0 > 1:
+                    want[r0 * 8 - 1] = 1
+            d = got != want
+            if d.any():
+                ys, xs = np.nonzero(d)
+                errs.append(f"{name} step {k}: {d.sum()} px differ at x {xs.min()}-{xs.max()}, y {ys.min()}-{ys.max()}")
+                break
+        if steps and (last != new).any():
+            errs.append(f"{name}: the wiped picture is not the new frame")
+        if (old == new).all():
+            errs.append(f"{name}: old and new pictures are the same")
+    print("wipe:", "PASS" if not errs else "FAIL: " + "; ".join(errs[:6]))
+    return 1 if errs else 0
+
+
+def bonus_test(sim):
+    """the Mac's "Time Bonus = n" box (core TIMEBONUS -> far7.s TBBOX): loopsThruRoom 56 in room 7 -> 200 x 2 = 400;
+    the shadow buffer is shown with the box at (190, 100) (or the window's left) pixel-exact: black, the inset
+    rectangle and the text in white (the strip font, baseline 113, pen at left + 3); 25 vsyncs; no strip message"""
+    L, m = sim.L, sim.c.m
+    errs = []
+    fnt = font.font_bytes()
+    m[L["ROOM"]] = 1
+    sim.call(L["NEWGAME"])
+    sim.keys = set()
+    for room, gx in ((7, 100), (7, 500)):                     # (the camera at the left / fully right)
+        m[L["ROOM"]] = room
+        sim.call(L["BUILDROOM"])
+        for nm, v in (("GX", gx), ("GY", 200)):
+            m[L[nm]], m[L[nm] + 1] = v & 0xFF, v >> 8
+        for _ in range(30):
+            frame(sim)
+        sim.call(L["SHOWSHADOW"])
+        before = sim.displayed()
+        cx, cy = m[L["BCX"] + 1], m[L["BCY"] + 1]
+        m[L["LOOPS"]], m[L["LOOPS"] + 1] = 56, 0
+        t0 = sim.b("TICKS")
+        sim.far(L["TIMEBONUS"])
+        waited = (sim.b("TICKS") - t0) & 0xFF
+        got = sim.displayed()
+        val = m[L["BONUSV"]] | m[L["BONUSV"] + 1] << 8
+        want = before.copy()
+        bl = max(190, cx * 8)
+        x0, y0 = bl - cx * 8, 100 - cy * 8
+        want[y0:y0 + 17, x0:x0 + 122] = 1
+        want[y0 + 1, x0 + 1:x0 + 121] = 0
+        want[y0 + 15, x0 + 1:x0 + 121] = 0
+        want[y0 + 1:y0 + 16, x0 + 1] = 0
+        want[y0 + 1:y0 + 16, x0 + 120] = 0
+        px = bl + 3
+        for ch in "Time Bonus = %d" % val:
+            g = ord(ch) - 32
+            for row in range(8):
+                bits = fnt[g * 8 + row]
+                for b in range(8):
+                    if bits & (0x80 >> b):
+                        want[107 + row - cy * 8, px + b - cx * 8] = 0
+            px += fnt[752 + g] + 1
+        if val != 400:
+            errs.append(f"bonus {val}, want 400")
+        d = got != want
+        if d.any():
+            ys, xs = np.nonzero(d)
+            errs.append(f"camera {cx}: {d.sum()} px differ at x {xs.min()}-{xs.max()}, y {ys.min()}-{ys.max()}")
+        if waited < 25:
+            errs.append(f"waited {waited} vsyncs")
+        if m[L["BONUST"]]:
+            errs.append("the strip's bonus message is on")
+        if not sim.d:
+            errs.append("the main buffer is shown")
+    print("time bonus box:", "PASS" if not errs else "FAIL: " + "; ".join(errs[:6]))
     return 1 if errs else 0
 
 
@@ -778,13 +1107,50 @@ PICS = {11: [48, 49, 50], 25: [25, 51, 52], 18: [18, 58, 59], 32: [53, 54, 55, 5
 CYCLE_ROOMS = [6, 8, 13, 16, 23, 24, 28, 30, 35, 36]       # every kind of cycle object
 
 
-def cycle_test(sim, h, updates=300):
+def houses_test(sim, art):
+    """every house (tools/make_data.py CHAINS, build/bbc/houses): each file opened as the game opens it (PREF_HOUSE,
+    HAL_LOADHOUSE: far7.s HOPEN), each room built (HROOM: its block, its pictures into the cache) and compared with
+    the reference picture; the rooms with cycle objects: the logic against cycle_ref.py for 60 updates"""
+    import json
+    L, m = sim.L, sim.c.m
+    info = json.load(open(os.path.join(B, "bbc", "houses", "houses.json")))
+    bad, n_rooms, n_cyc = 0, 0, 0
+    for c, hinfo in enumerate(info):
+        m[0x0AF4] = c                                   # PREF_HOUSE (the drive does not matter here)
+        for k, (fname, hname, _) in enumerate(hinfo["files"]):
+            h = housemod.parse(os.path.join(ROOT, "Houses", hname))
+            sim.c.a = k
+            sim.call(L["HAL_LOADHOUSE"])
+            for i in range(h["nrooms"]):                # (conditionCode, as NEWGAME / the next file set them)
+                m[L["CONDNOW"] + i] = h["rooms"][i]["conditionCode"] & 0xFF
+            cyc_rooms = []
+            for n in range(1, h["nrooms"] + 1):
+                m[L["ROOM"]] = n
+                sim.call(L["BUILDROOM"])
+                n_rooms += 1
+                got, want = sim.room_copy(), reference_room(h, n, art)
+                d = got != want
+                if d.any():
+                    bad += 1
+                    ys, xs = np.nonzero(d)
+                    print(f"  {hname} room {n}: MISMATCH {d.sum()} px, first at ({xs[0]},{ys[0]})")
+                if sim.b("CY_N"):
+                    cyc_rooms.append(n)
+            if cyc_rooms:
+                n_cyc += len(cyc_rooms)
+                bad += cycle_test(sim, h, 60, cyc_rooms, quiet=True)
+            print(f"  {hname} ({fname}): {h['nrooms']} rooms built, {len(cyc_rooms)} with cycle objects checked")
+    print(f"houses: {n_rooms} rooms, {n_cyc} with cycle objects:", "PASS" if not bad else f"FAIL ({bad})")
+    return 1 if bad else 0
+
+
+def cycle_test(sim, h, updates=300, rooms=None, quiet=False):
     """cycles.s against cycle_ref.py, update by update, glider kept out of it (fading in)"""
     L, m = sim.L, sim.c.m
     fb = lambda name, i=0: sim.bank(5)[L[name] + i - 0x8000]          # FARBSS: bank 5
     w = lambda a: (m[a] | (m[a + 1] << 8)) - (0x10000 if m[a + 1] & 0x80 else 0)
     errs = []
-    for n in CYCLE_ROOMS:
+    for n in (rooms or CYCLE_ROOMS):
         m[L["ROOM"]] = n
         tick = sim.b("GTICK") | (sim.b("GTICK", 1) << 8)
         rng = cycle_ref.Rng(sim.b("RNDL") | (sim.b("RNDH") << 8))
@@ -825,8 +1191,9 @@ def cycle_test(sim, h, updates=300):
                 break
         if bad:
             errs.append(bad)
-    print(f"cycle objects ({len(CYCLE_ROOMS)} rooms x {updates} updates):",
-          "PASS" if not errs else "FAIL\n  " + "\n  ".join(errs))
+    if not quiet or errs:
+        print(f"cycle objects ({len(rooms or CYCLE_ROOMS)} rooms x {updates} updates):",
+              "PASS" if not errs else "FAIL\n  " + "\n  ".join(errs))
     return 1 if errs else 0
 
 
@@ -851,8 +1218,12 @@ def main():
 
     import camera_model
     cam_bad = camera_model.camera_test(sim, 32)
+    if os.environ.get("ONLY") == "houses":                  # every room of every house file (the house files)
+        sys.exit(houses_test(sim, art))
     if os.environ.get("ONLY") == "camera":
         sys.exit(cam_bad)
+    if os.environ.get("ONLY") == "fx":                      # (the wipes, the bonus box, the lightning)
+        sys.exit(cam_bad + storm_test(sim) + wipe_test(sim) + bonus_test(sim))
     if os.environ.get("ONLY") == "marks":
         sys.exit(cam_bad + marks_test(sim, art, h))
     # 1. room build
@@ -880,6 +1251,8 @@ def main():
     bad += sound_test(sim)
     bad += keys_test(sim)
     bad += storm_test(sim)
+    bad += wipe_test(sim)
+    bad += bonus_test(sim)
     bad += pause_test(sim)
     bad += mirror_test(sim, art, h)
     bad += marks_test(sim, art, h)

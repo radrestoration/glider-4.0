@@ -63,7 +63,7 @@ LOADSC:
 .ifdef PLATFORM_C64
         jsr SCLOADP             ; (ovl.s: KERNAL LOAD) C=1: no file
 .else
-        lda #$FF
+        lda #$40
         jsr SCBLK
 .endif
         bcc :+
@@ -81,27 +81,30 @@ LOADSC:
 .ifdef PLATFORM_C64
 SAVESC = SCSAVEP                ; (ovl.s: KERNAL SAVE)
 .else
-SAVESC: lda #0
+SAVESC: lda #$C0                ; (open for update)
         ; fall into SCBLK
-; A = OSFILE action for ":0.SCORES" at SCBUF (load, or save SCBUF .. +SCLEN).  A disc
-; error (missing file, write protected) comes back as C=1 instead of BRK.
-SCBLK:  pha
-        lda #<SCNAME
-        sta GOBLK
-        lda #>SCNAME
-        sta GOBLK+1
-        ldx #2                  ; load, exec, start address SCBUF (I/O processor)
-        jsr BLKSC
-        ldx #6
-        jsr BLKSC
-        ldx #10
-        jsr BLKSC
-        ldx #14
-        lda #<(SCBUF+SCLEN+8)
-        ldy #>(SCBUF+SCLEN+8)
-        jsr BLKADR
-        lda #0                  ; load: at the address given
-        sta GOBLK+6
+; A = $40: SCBUF <- the house's high scores, $C0: SCBUF -> them.  They are the first SCLEN bytes of the chain's
+; first house file (H<chain letter>0, on the drive PREF_HDRV bit 0 says: far7.s HOPEN; tools/bbc_assets.py
+; house_files).  C=1: no file, or a disc error (write protected ...) instead of a BRK.
+SCBLK:  sta GO_K
+        jsr SCSETN
+        lda #<SCIO
+        ldx #>SCIO
+        jmp SAFE
+; SCNAME := the chosen house's first file
+SCSETN: lda PREF_HOUSE
+        clc
+        adc #'A'
+        sta SCNAME+4
+        lda PREF_HDRV
+        and #1
+        asl a
+        ora #'0'
+        sta SCNAME+1
+        rts
+; A/X = a routine: called with BRKV caught - C=1 back if it ended in a BRK (the error is dropped)
+SAFE:   sta SAFEJ+1
+        stx SAFEJ+2
         lda BRKV
         sta OLDBRK
         lda BRKV+1
@@ -112,13 +115,9 @@ SCBLK:  pha
         lda #>GOBRK
         sta BRKV+1
         cli
-        pla
         tsx
         stx GO_SP
-        ldx #<GOBLK
-        ldy #>GOBLK
-        jsr OSFILE
-        clc
+        jsr SAFEJ
 GORET:  php
         sei
         lda OLDBRK
@@ -134,7 +133,48 @@ GOBRK:  ldx GO_SP
         txs
         sec
         bcs GORET
-SCNAME: .byte ":0.SCORES",13
+SAFEJ:  jmp $FFFF
+
+; (SAFE) the file open, SCLEN bytes read / written, closed: C=1 if there is no such file
+SCIO:   lda GO_K
+        ldx #<SCNAME
+        ldy #>SCNAME
+        jsr OSFIND
+        tay
+        bne :+
+        sec
+        rts
+:       sty GO_I
+        lda #<SCBUF
+        sta PTR
+        lda #>SCBUF
+        sta PTR+1
+@b:     ldy GO_I
+        bit GO_K
+        bmi @w
+        jsr OSBGET
+        ldy #0
+        sta (PTR),y
+        jmp @n
+@w:     ldy #0
+        lda (PTR),y
+        ldy GO_I
+        jsr OSBPUT
+@n:     inc PTR
+        bne :+
+        inc PTR+1
+:       lda PTR
+        cmp #<(SCBUF+SCLEN)
+        bne @b
+        lda PTR+1
+        cmp #>(SCBUF+SCLEN)
+        bne @b
+        lda #0
+        ldy GO_I
+        jsr OSFIND
+        clc
+        rts
+SCNAME: .byte ":0.HA0",13
 
 BLKSC:  lda #<SCBUF
         ldy #>SCBUF

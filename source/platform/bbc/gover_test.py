@@ -3,7 +3,7 @@
 runs the game's GAMEEND with a score that makes the high-score table, types a name,
 and checks that
   - GOVER is loaded and run (letters, name entry, the table),
-  - the new entry is written to SCORES (score, rooms passed, name, room name) at the right rank,
+  - the new entry is written to the house's scores (its first file, HA0: score, rooms passed, name, room name) at the right rank,
   - the vsync event is switched off and the old event vector restored (the title program
     loads over the game, which holds the handler),
   - it ends in OSCLI "RUN TITLE".
@@ -223,11 +223,13 @@ def main():
     ok = c.pc == L["CHALT"] and text == "Glider: error &D6 at &0100Not foundPlease note this down for the port."
     print("  a BRK on the catcher:", "ok" if ok else f"FAIL {text!r} at ${c.pc:04X}")
     bad += not ok
-    ok = sim.saved is not None and sim.saved[0] == ":0.SCORES" and len(sim.saved[1]) == 1128
-    print("  SCORES saved (1120 + 8 bytes of preferences):", "ok" if ok else f"FAIL {sim.saved and (sim.saved[0], len(sim.saved[1]))}")
+    orig_tab = open(os.path.join(B, "bbc", "houses", "HA0"), "rb").read()[:1120]
+    ok = sim.opened.count("HA0") >= 2 and "HA0" in sim.files and bytes(sim.files["HA0"][:1120]) != orig_tab
+    print("  the scores written back to The House's file (HA0, its first 1120 bytes):", "ok" if ok else
+          f"FAIL {sim.opened}")
     bad += not ok
-    if sim.saved:
-        tab = sim.saved[1]
+    if "HA0" in sim.files:
+        tab = bytes(sim.files["HA0"][:1120])
         rows = []
         for i in range(20):
             e = tab[i * 56:(i + 1) * 56]

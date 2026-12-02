@@ -161,6 +161,7 @@ class Machine:
         self.scores_file = True                     # False: no SCORES on the disc
         self.loads = []
         self.next_frame = FRAME_OFF
+        self.chain = int(os.environ.get("CHAIN", 0))     # the house chain on the disc (tools/make_data.py CHAINS)
         c.machine = self
 
     def raster(self):
@@ -213,7 +214,7 @@ class Machine:
                 if self.name in self.disc:
                     d = self.disc[self.name]
                 elif self.scores_file:
-                    d = open(os.path.join(B, "data", "SCORES"), "rb").read()
+                    d = open(os.path.join(B, "data", "houses", str(self.chain), "SCORES"), "rb").read()
                 else:
                     c.c, c.a = 1, 4                     # file not found
                     return
@@ -226,14 +227,15 @@ class Machine:
             c.x, c.y, c.c = end & 0xFF, end >> 8, 0
             self.loads.append(self.name)
             return
-        d = open(os.path.join(B, "c64", "data" if self.name[0] == "G" else "../data", self.name), "rb").read() \
-            if self.name[0] == "G" else open(os.path.join(B, "data", self.name), "rb").read()
+        cdir = os.path.join(B, "data", "houses", str(self.chain))
+        d = open(os.path.join(B, "c64", "data", str(self.chain), self.name), "rb").read() if self.name[0] == "G" \
+            else open(os.path.join(cdir if self.name[0] == "H" else B + "/data", self.name), "rb").read()
         addr = c.x | (c.y << 8)
         if self.name[0] == "G" or self.name.startswith("BG"):      # LZSA2 file: its end at $C800
             import lzsa2
             if self.name[0] == "G":
                 import c64_assets
-                d = c64_assets.add_code(d)
+                d = c64_assets.add_code(d, self.name, self.chain)
             d = lzsa2.pack(d, 0x4000)
             assert self.sec == 1
             addr = 0xC800 - len(d)
@@ -345,7 +347,7 @@ def model(sim, art, h, room, vx, vy, objects=True):
     gx, gy = sim.w("GX") - vx * 8, sim.w("GY") - vy * 8
     mode, ph, src = sim.b("MODE"), sim.b("PHASE"), sim.b("SRCNUM")
     if mode != 5:                                   # (the burning glider takes the shadow's sprites)
-        put(md.SHADO[0 if sim.b("ISRIGHT") else 1], gx, FLOORY - vy * 8)
+        put(md.SHADO[0 if sim.b("ISRIGHT") else 1], gx, min(FLOORY - vy * 8, 200 - 11))   # (the height cue)
     if mode == 5:
         put(ba.BURN_RECTS[src - 24], gx, gy)
     elif mode == 8:                                 # shredded: its bottom SHREDH lines, clipped at the glider's top
@@ -565,6 +567,7 @@ def fade_test(sim):
     c.pc_saved = c.pc
     # fade out: sample the screens' colour after each step by stepping the call in pieces
     m[L["ROOM"]] = 7
+    m[L["WVALID"]] = 0                                    # (a game's first room: the fade)
     saved, saved_i = c.pc, c.i
     c.push(0xFF); c.push(0xEF)
     c.pc, c.i = L["BUILDROOM"], False
@@ -585,7 +588,60 @@ def fade_test(sim):
             break
     if not {0xF1, 0xC1, 0xB1, 0x01} <= seen or m[sa + 500] != 0x01 or m[0xC000 + 500] != 0x01:
         errs.append(f"fade-in colours seen {sorted(hex(x) for x in seen)}, final {m[sa + 500]:02X}")
-    print("room change fade:", "PASS" if not errs else "FAIL: " + "; ".join(errs))
+    # the wipes (wipe.s): a room entered by a side comes in band by band; Transport / the same room: a cut
+    def change(room, side):
+        m[L["ROOM"]] = room
+        m[L["SIDENO"]] = side
+        sim.call(L["BUILDROOM"])
+        snaps, f = [], sim.b("FRAMES")
+        for _ in range(4_000_000):                        # the colours as each frame starts, and at the end
+            sim.tick()
+            done = sim.b("ROOMON") and c.pc == L["STEP"]
+            if sim.b("FRAMES") != f or done:
+                f = sim.b("FRAMES")
+                cur = bytes(m[sa:sa + 1000])
+                if not snaps or snaps[-1] != cur:
+                    snaps.append(cur)
+            if done:
+                break
+        return snaps
+
+    def bands(side):
+        """the cells each step reveals: the strip, then the bands"""
+        out = [set(range(40))]
+        if side in (3, 4):
+            for i in range(20):
+                c0 = 38 - 2 * i if side == 3 else 2 * i
+                out.append({r * 40 + c0 + k for r in range(1, 25) for k in (0, 1)})
+        else:
+            for i in range(12):
+                r0 = 23 - 2 * i if side == 1 else 1 + 2 * i
+                out.append({(r0 + k) * 40 + cc for k in (0, 1) for cc in range(40)})
+        return out
+    room = 7
+    for side, name in ((3, "forward"), (4, "backward"), (2, "up the stairs"), (1, "down the stairs")):
+        room = 8 if room == 7 else 7
+        snaps = change(room, side)
+        want, shown = [], set()
+        for b in bands(side):
+            shown |= b
+            want.append(bytes(0x01 if i in shown else 0x11 for i in range(1000)))
+        got = [x for x in snaps if any(v == 0x01 for v in x)]
+        okw = got == want and all(v == 0x01 for v in m[0xC000:0xC000 + 1000])
+        if not okw:
+            errs.append(f"wipe {name}: {len(got)} steps (want {len(want)})")
+        print(f"  wipe {name} (side {side}): {'ok' if okw else 'FAIL'}")
+    snaps = change(room, 0)
+    okc = [x for x in snaps if any(v == 0x01 for v in x)] == [bytes([0x01] * 1000)]
+    print("  Transport: a cut", "ok" if okc else "FAIL")
+    if not okc:
+        errs.append("Transport cut")
+    snaps = change(room, 3)
+    okc = [x for x in snaps if any(v == 0x01 for v in x)] == [bytes([0x01] * 1000)]
+    print("  the same room again (light switch): a cut", "ok" if okc else "FAIL")
+    if not okc:
+        errs.append("light switch cut")
+    print("room change fade / wipes:", "PASS" if not errs else "FAIL: " + "; ".join(errs))
     return 1 if errs else 0
 
 
@@ -657,7 +713,7 @@ ENEMY_ROOMS = [5, 6, 9, 10, 12, 14, 34, 36, 39]                 # darts, copters
 CYCLE_ROOMS = [6, 8, 13, 16, 23, 24, 28, 30, 35, 36]       # every kind of cycle object (BBC sim_test)
 
 
-def objects_test(sim, art, h, rooms=CYCLE_ROOMS, updates=90):
+def objects_test(sim, art, h, rooms=CYCLE_ROOMS, updates=90, need_objects=True):
     """the software objects: in each room with candles / outlets / grease / drips / toast / ball / fish the
     displayed picture (VIC memory + hardware sprites) must equal the model, update after update"""
     L, m = sim.L, sim.c.m
@@ -698,6 +754,8 @@ def objects_test(sim, art, h, rooms=CYCLE_ROOMS, updates=90):
             lastf = f
             if sim.b("DISPOFF") or sim.b("PENDFLIP") or sim.b("NEWSPR") or sim.b("RD_ACT"):
                 continue
+            if sim.b("HASWIN") and sim.b("STPH"):                 # (a lightning flash: storm_test checks those)
+                continue
             sh = sim.b("SHOWN")
             vx, vy = sim.b("VIEWX", sh), sim.b("VIEWY", sh)
             if vx == 0xFF:
@@ -724,8 +782,39 @@ def objects_test(sim, art, h, rooms=CYCLE_ROOMS, updates=90):
                         os.path.join(B, "c64", f"objects_fail_{n}.png"))
         print(f"  room {n:2d}: kinds {kinds}: {checks} frames checked, {seen} with an object in view, {fails} differ, "
               f"{sum(frames) / max(1, len(frames)):.1f} frames per update (2 = 25 a second)")
-        bad += fails > 0 or checks < 5 or seen < 5
+        bad += fails > 0 or checks < 5 or (need_objects and seen < 5)
     print("objects:", "PASS" if not bad else f"FAIL ({bad} rooms)")
+    return 1 if bad else 0
+
+
+def houses_test(sim, art, root):
+    """the house chain CHAIN (make_data.CHAINS) of the disc, one file chain: every room's build must equal the model
+    (as the first test), and every room is flown for a few dozen updates against the model (objects, enemies, the
+    mirror, markers, lightning flashes skipped); needs build/c64/data/<chain>/ complete (c64_assets.py)"""
+    import json
+    L = sim.L
+    d = os.path.join(B, "data", "houses", str(sim.chain))
+    names = json.load(open(os.path.join(d, "chain.json")))
+    assert len(names) == 1, "houses_test: one house file chains only"
+    h = housemod.parse(os.path.join(root, "Houses", names[0]))
+    nr = open(os.path.join(d, "H0"), "rb").read()[0]
+    bad = 0
+    sim.c.m[L["ROOM"]] = 1
+    sim.call(L["NEWGAME"])
+    for n in range(1, nr + 1):
+        sim.c.m[L["ROOM"]] = n
+        sim.call(L["BUILDROOM"])
+        got, want = sim.room_copy(), bbc.reference_room(h, n, art)
+        diff = got != want
+        if diff.any():
+            bad += 1
+            ys, xs = np.nonzero(diff)
+            print(f"  room {n:2d} MISMATCH {diff.sum()} px, first at ({xs[0]},{ys[0]})")
+        elif sim.c.m[L["SNDV"]] != 0x4C:
+            bad += 1
+            print(f"  room {n:2d}: no sound engine")
+    print(f"{names[0]}: {nr} rooms build:", "PASS" if not bad else f"FAIL ({bad} rooms)")
+    bad += objects_test(sim, art, h, list(range(1, nr + 1)), 60, need_objects=False)
     return 1 if bad else 0
 
 
@@ -1021,69 +1110,247 @@ def sprite_test(sim):
     return 1 if errs else 0
 
 
+def bonus_test(sim):
+    """tbbox.s: TIMEBONUS (a quick room) draws the Mac's box into the bitmap shown, where the room's (190, 100) is
+    (moved right / down when the view starts further on), the text in the strip font; the rest of the screen as it
+    was; 30 frames; the strip message off.  Two view positions."""
+    import title_assets as ta
+    L, m, c = sim.L, sim.c.m, sim.c
+    errs = []
+    for _ in range(40):
+        sim.run_until(L["STEP"])
+    for vx, vy in ((0, 0), (24, 19)):
+        while sim.b("PENDFLIP"):
+            sim.tick()
+        b = sim.b("SHOWN")
+        m[L["VIEWX"] + b], m[L["VIEWY"] + b] = vx, vy
+        before = sim.displayed(0)
+        m[L["LOOPS"]], m[L["LOOPS"] + 1] = 20, 0
+        m[L["ROOM"]] = 7
+        f0 = sim.b("FRAMES")
+        saved_i = c.i
+        c.i = False
+        sim.call(L["TIMEBONUS"])
+        c.i = saved_i
+        v = sim.b("BONUSV") | sim.b("BONUSV", 1) << 8
+        box = np.ones((17, 122), np.uint8)
+        box[1, 1:121] = box[15, 1:121] = 0
+        box[1:16, 1] = box[1:16, 120] = 0
+        t = ta.text_mask(f"Time Bonus = {v}")
+        box[7:15, 3:3 + t.shape[1]][t.astype(bool)] = 0
+        x0, y0 = max(190 - vx * 8, 0), max(100 - vy * 8, 8)
+        want = before.copy()
+        want[y0:y0 + 17, x0:x0 + 122] = box
+        got = sim.displayed(0)
+        d = got != want
+        frames = (sim.b("FRAMES") - f0) & 255
+        ok = not d.any() and v == 236 * 2 and sim.b("BONUST") == 0 and frames >= 30
+        if not ok:
+            from PIL import Image
+            Image.fromarray(np.hstack([got, want, d.astype(np.uint8)]) * 255).save(
+                os.path.join(B, "c64", f"bonus_fail_{vx}.png"))
+            ys, xs = np.nonzero(d)
+            errs.append(f"view ({vx},{vy}): {d.sum()} px differ" + (f", first ({xs[0]},{ys[0]})" if len(xs) else "")
+                        + f", bonus {v}, BONUST {sim.b('BONUST')}, {frames} frames")
+        print(f"  box at ({x0},{y0}), Time Bonus = {v}:", "ok" if ok else "FAIL")
+    print("time bonus box:", "PASS" if not errs else "FAIL: " + "; ".join(errs))
+    return 1 if errs else 0
+
+
+def storm_test(sim):
+    """storm.s: a room with a window (The House 27): the vector, the first flash 120-239 ticks on; each bolt's
+    phases 1 and 3 set its pixels (tools/c64_storm.py, the room's seed) white in both bitmaps where each view shows
+    them, 2 and 4 put the panes' cells back from the clean room; then phase 0, the next flash scheduled; a room
+    without a window: rts"""
+    import json
+    import c64_assets
+    import c64_storm
+    L, m = sim.L, sim.c.m
+    errs = []
+
+    def bitmap(b):
+        base = 0xA000 if b == 0 else 0xE000
+        bm = np.frombuffer(bytes(m[base:base + 8000]), np.uint8).reshape(25, 40, 8)
+        return np.unpackbits(bm.transpose(0, 2, 1).reshape(200, 40), axis=1)
+    m[L["ROOM"]] = 1
+    sim.call(L["BUILDROOM"])
+    if m[L["STORMV"]] != 0x60:
+        errs.append(f"room 1 (no window): STORMV {m[L['STORMV']]:02X}")
+    m[L["ROOM"]] = 27
+    sim.call(L["BUILDROOM"])
+    wt = (sim.b("STWT") | sim.b("STWT", 1) << 8) - (sim.b("GTICK") | sim.b("GTICK", 1) << 8)
+    if m[L["STORMV"]] != 0x4C or not sim.b("HASWIN") or sim.b("STPH") or not 120 <= wt < 240:
+        errs.append(f"room 27: STORMV {m[L['STORMV']]:02X} HASWIN {sim.b('HASWIN')} STPH {sim.b('STPH')} wait {wt}")
+    for _ in range(300):
+        sim.run_until(L["STEP"])
+        if sim.b("ROOMON") and not sim.b("PENDFLIP") and sim.b("VIEWX", 0) != 0xFF and sim.b("VIEWX", 1) != 0xFF:
+            break
+    win = json.load(open(os.path.join(ROOT, "build", "data", "windows.json")))["0"][26]
+    _, info = c64_storm.storm_data(win, c64_assets.storm_seed(0, 0, 27))
+    before = [bitmap(0), bitmap(1)]
+    views = [(sim.b("VIEWX", b), sim.b("VIEWY", b)) for b in (0, 1)]
+    clean = sim.room_copy()
+    l, t, r, bt = info["union"]
+    c0, c1, r0, r1 = l // 8, (r - 1) // 8, t // 8, (bt - 1) // 8
+
+    def restored(b):
+        """the panes' cells from the clean room (HAL_REFRESH), where the buffer's view shows them"""
+        img = before[b].copy()
+        vx, vy = views[b]
+        for row in range(r0, r1 + 1):
+            for col in range(c0, c1 + 1):
+                sy, sx = (row - vy) * 8, (col - vx) * 8
+                if 8 <= sy < 200 and 0 <= sx < 320:
+                    img[sy:sy + 8, sx:sx + 8] = clean[row * 8:row * 8 + 8, col * 8:col * 8 + 8]
+        return img
+
+    def with_bolt(b, px, img=None):
+        img = before[b].copy() if img is None else img.copy()
+        vx, vy = views[b]
+        for x, y in px:
+            sx, sy = x - vx * 8, y - vy * 8
+            if 0 <= sx < 320 and 8 <= sy < 200:
+                img[sy, sx] = 0
+        return img
+    shown = 0
+    for which in range(3):
+        m[L["WHICH"]] = which
+        g = sim.b("GTICK") | sim.b("GTICK", 1) << 8
+        m[L["STWT"]], m[L["STWT"] + 1] = (g - 1) & 255, ((g - 1) >> 8) & 255
+        for ph in (1, 2, 3, 4):
+            sim.call(L["STORM"])
+            if sim.b("STPH") != ph:
+                errs.append(f"bolt {which}: phase {sim.b('STPH')}, want {ph}")
+                break
+            for b in (0, 1):
+                want = {1: with_bolt(b, info["pixels"][which]), 3: with_bolt(b, info["pixels"][which], restored(b))}.get(
+                    ph, restored(b))
+                d = bitmap(b) != want
+                if d.any():
+                    ys, xs = np.nonzero(d)
+                    errs.append(f"bolt {which} phase {ph} buffer {b}: {d.sum()} px, first ({xs[0]},{ys[0]})")
+            if ph == 1:                                       # (a buffer not drawn yet: view $FF, nothing there)
+                shown += sum(1 for b in (0, 1) if views[b][0] != 0xFF for x, y in info["pixels"][which]
+                             if 0 <= x - views[b][0] * 8 < 320 and 8 <= y - views[b][1] * 8 < 200)
+        sim.call(L["STORM"])
+        before = [bitmap(0), bitmap(1)]                   # (the next bolt's phase 1 over the restored panes)
+        wt = (sim.b("STWT") | sim.b("STWT", 1) << 8) - (sim.b("GTICK") | sim.b("GTICK", 1) << 8)
+        if sim.b("STPH") or not 0 <= wt < 300:
+            errs.append(f"after bolt {which}: STPH {sim.b('STPH')}, next in {wt}")
+    if not shown:
+        errs.append("no bolt pixel was in the view")
+    print(f"  views {views}, {shown} bolt pixels in the views")
+    for e in errs[:8]:
+        print("  " + e)
+    print("lightning:", "PASS" if not errs else f"FAIL ({len(errs)})")
+    return 1 if errs else 0
+
+
 def sound_test(sim):
-    """sound.s: the window in a room file without a mirror (SNDOK), every sound's frames on SID voice 1 as
-    tools/c64_sound.py packed them, the request rules, NTSC pacing (5 frames in 6 IRQs)"""
+    """sound.s / sndeng.s: per room the vectors (SNDV / SNDBV: the engine at SNDWIN); every sound the room's table has plays its frames
+    on SID voice 1 as tools/c64_sound.py packed them, one it has not plays nothing; the music asked for when the
+    room is ready; the bass every (256 - loops) / 8 + 14 updates; the request rules; NTSC pacing (5 frames in 6 IRQs)"""
     sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import c64_assets
     import c64_sound
     import sound_synth
     L, c = sim.L, sim.c
     m, io = c.m, c.io
     errs = []
-    c.m[L["ROOM"]] = 1
-    sim.call(L["BUILDROOM"])
-    if not (m[0x8D] == 1 and m[0x9D80] == 0x5A):
-        errs.append(f"room 1: SNDOK {m[0x8D]}, signature ${m[0x9D80]:02X}")
-    order, scripts, used, got = c64_sound.chosen()
+    scripts, got = c64_sound.scripts()
     nzf, volt = c64_sound.noise_freqs(), c64_sound.volumes()
-    run = L["SNDIRQ"]
-    m[0x8E] = 0                                             # (PAL: a frame every IRQ)
     saved_i, c.i = c.i, 1                                   # (no raster IRQ: it would run the engine too)
 
     def sid():
         return (io[0x400] | io[0x401] << 8, io[0x402] | io[0x403] << 8, io[0x404], io[0x418] & 15)
 
-    for i, n in enumerate(order):
-        name, rate, pcm = got[1000 + n]
-        frames = sound_synth.analyse(pcm, rate)
-        while frames and frames[-1][1] == 15 and frames[-1][3] == 15:
-            frames.pop()
-        while m[L["SCUR"]]:
-            sim.call(run)
-        m[0x8C] = i + 1
-        for k, (p, ta, nr, na) in enumerate(frames + [(0, 15, 0, 15)]):
-            sim.call(run)
-            f, pw, ctl, vol = sid()
-            if ta < 15:
-                want = (c64_sound.sidf(sound_synth.CLOCK / p), 0x800, 0x41, volt[ta])
-            elif na < 15 and nr == 3:
-                want = (c64_sound.sidf(sound_synth.CLOCK / (15 * p)), 0x111, 0x41, volt[na])
-            elif na < 15:
-                want = (nzf[nr], pw, 0x81, volt[na])
+    def vec(a):
+        return (m[a], m[a + 1] | m[a + 2] << 8)
+    rooms = [(1, "A"), (27, "A"), (4, "A"), (30, "A")]
+    for room, eng in rooms:
+        m[L["ROOM"]] = room
+        sim.call(L["BUILDROOM"])
+        name = f"G0{room - 1:02d}"
+        want_v = (0x4C, L["SNDA::SNDIRQ"])
+        want_b = (0x4C, L["SNDA::BASS"])
+        sv, bv = vec(L["SNDV"]), vec(L["SNDBV"])
+        if sv != want_v or bv != want_b:
+            errs.append(f"room {room}: SNDV {sv}, SNDBV {bv}, want {want_v} {want_b}")
+            continue
+        if m[0x8C] != c64_sound.IDS.index(29) + 1:
+            errs.append(f"room {room}: the music was not asked for (SNDNEW {m[0x8C]})")
+        run = L["SNDA::SNDIRQ"]
+        scur = L["SNDA::SCUR"]
+        m[0x8E] = 0                                         # (PAL: a frame every IRQ)
+        miss_rel, miss_other = [], c64_assets.layout_of(0, name)["extra"]
+        n_ok = 0
+        for i, n in enumerate(c64_sound.IDS):
+            nm, rate, pcm = got[1000 + n]
+            frames = sound_synth.analyse(pcm, rate)
+            while frames and frames[-1][1] == 15 and frames[-1][3] == 15:
+                frames.pop()
+            m[0x8C] = 0
+            m[scur] = 0
+            m[0x8C] = i + 1
+            here = n not in miss_rel and n not in miss_other and (n != 17 or room == 27)
+            if not here:
+                frames = []
+            for k, (p, ta, nr, na) in enumerate(frames + [(0, 15, 0, 15)]):
+                sim.call(run)
+                f, pw, ctl, vol = sid()
+                if ta < 15:
+                    want = (c64_sound.sidf(sound_synth.CLOCK / p), 0x800, 0x41, volt[ta])
+                elif na < 15 and nr == 3:
+                    want = (c64_sound.sidf(sound_synth.CLOCK / (15 * p)), 0x111, 0x41, volt[na])
+                elif na < 15:
+                    want = (nzf[nr], pw, 0x81, volt[na])
+                else:
+                    want = (f, pw, ctl, 0)
+                if (f, pw, ctl, vol) != want:
+                    errs.append(f"room {room} sound {n} ({nm}) frame {k}: SID {(f, pw, ctl, vol)}, want {want}")
+                    break
             else:
-                want = (f, pw, ctl, 0)
-            if (f, pw, ctl, vol) != want:
-                errs.append(f"sound {n} ({name}) frame {k}: SID {(f, pw, ctl, vol)}, want {want}")
-                break
-        else:
-            if m[L["SCUR"]]:
-                errs.append(f"sound {n}: still playing after its {len(frames)} frames")
+                if m[scur]:
+                    errs.append(f"room {room} sound {n}: still playing after its {len(frames)} frames")
+                elif here:
+                    n_ok += 1
+        print(f"  room {room} (engine {eng}): {n_ok} sounds play; not in this room's file: "
+              f"{sorted(miss_rel + miss_other + ([17] if room != 27 else []))} (none it can make: {not miss_rel})")
+        if miss_rel:
+            errs.append(f"room {room}: sounds it can make are missing: {miss_rel}")
+    m[L["ROOM"]] = 1
+    sim.call(L["BUILDROOM"])
+    run, scur = L["SNDA::SNDIRQ"], L["SNDA::SCUR"]
+    # the bass: SNDBV once an update; with LOOPS = 200 every (256 - 200) / 8 + 14 = 21 updates
+    m[L["LOOPS"]], m[L["LOOPS"] + 1] = 200, 0
+    m[L["SNDA::SNDBASSN"]] = 0
+    m[0x8C] = 0
+    hits = []
+    for u in range(60):
+        sim.call(L["SNDBV"])
+        if m[0x8C] == c64_sound.IDS.index(30) + 1:
+            hits.append(u)
+            m[0x8C] = 0
+    if hits[:2] != [20, 41]:
+        errs.append(f"bass at updates {hits[:3]}, want [20, 41]")
     # requests: a low one does not cut a sound off, another sound does; the same one goes on
-    big = max(order[c64_sound_low(order):], key=lambda n: len(scripts[n]))
-    idb = order.index(big) + 1
+    low = len(c64_sound.LOW)
+    big = max(c64_sound.IDS[low:], key=lambda n: len(scripts[n]) if n not in (17,) else 0)
+    idb = c64_sound.IDS.index(big) + 1
+    m[scur] = 0
     m[0x8C] = idb
     sim.call(run)
     sim.call(run)
-    m[0x8C] = 1                                             # (id 1: a low one, if there are any)
+    m[0x8C] = 1                                             # (id 1: a low one)
     sim.call(run)
-    if m[L["SCUR"]] != idb:
+    if m[scur] != idb:
         errs.append("a low-priority sound cut another one off")
-    other = next(i + 1 for i, n in enumerate(order) if i + 1 != idb and i + 1 > c64_sound_low(order))
+    other = next(i + 1 for i in range(low, len(c64_sound.IDS)) if i + 1 != idb)
     m[0x8C] = other
     sim.call(run)
-    if m[L["SCUR"]] != other:
+    if m[scur] != other:
         errs.append("a new sound did not cut the old one off")
-    while m[L["SCUR"]]:
+    while m[scur]:
         sim.call(run)
     # NTSC: 5 frames in 6 IRQs - the longest sound takes 6/5 as many IRQs as on PAL
     ticks = []
@@ -1094,7 +1361,7 @@ def sound_test(sim):
         while True:
             sim.call(run)
             t += 1
-            if not m[L["SCUR"]]:
+            if not m[scur]:
                 break
         ticks.append(t)
     if abs(ticks[1] - ticks[0] * 6 / 5) > 2:
@@ -1103,7 +1370,7 @@ def sound_test(sim):
     c.i = saved_i
     for e in errs[:8]:
         print("  " + e)
-    print(f"sound ({len(order)} sounds: {sorted(order)}):", "PASS" if not errs else f"FAIL ({len(errs)})")
+    print("sound:", "PASS" if not errs else f"FAIL ({len(errs)})")
     return len(errs) > 0
 
 
@@ -1141,6 +1408,29 @@ def main():
         sys.exit(marks_test(sim, art, h))
     if os.environ.get("ONLY") == "sound":
         sys.exit(sound_test(sim))
+    if os.environ.get("ONLY") == "bonus":
+        sys.exit(bonus_test(sim))
+    if os.environ.get("ONLY") == "storm":
+        sys.exit(storm_test(sim))
+    if os.environ.get("ONLY") == "cue":                     # (a look at the height cue: build/c64/height_cue.png)
+        L, m = sim.L, sim.c.m
+        m[L["ROOM"]] = 1
+        sim.call(L["NEWGAME"])
+        for k in range(120):
+            m[L["GX"]], m[L["GX"] + 1] = 200, 0
+            m[L["GY"]], m[L["GY"] + 1] = 40, 0
+            m[L["MODE"]] = 0
+            sim.run_until(L["STEP"])
+        sh = sim.b("SHOWN")
+        img = sim.displayed(8)
+        from PIL import Image
+        Image.fromarray((1 - img) * 255).save(os.path.join(B, "c64", "height_cue.png"))
+        print("view", sim.b("VIEWX", sh), sim.b("VIEWY", sh), "SPY shadow", sim.b("SPY", 4))
+        sys.exit(0)
+    if os.environ.get("ONLY") == "houses":
+        sys.exit(houses_test(sim, art, ROOT))
+    if os.environ.get("ONLY") == "enemies":
+        sys.exit(objects_test(sim, art, h, ENEMY_ROOMS, 300))
     if os.environ.get("ONLY") == "mirror":                   # just the one test (ONLY=mirror make c64-test)
         sys.exit(mirror_test(sim, art, h))
 
@@ -1155,9 +1445,9 @@ def main():
             bad += 1
             ys, xs = np.nonzero(diff)
             print(f"  room {n:2d} MISMATCH {diff.sum()} px, first at ({xs[0]},{ys[0]})")
-        elif sim.c.m[0x8D] != (0 if sim.b("MIRROR") else 1):         # sound.s SNDROOM: the window or mirror.s
+        elif sim.c.m[L["SNDV"]] != 0x4C:                                # sound.s SNDROOM: every room has an engine
             bad += 1
-            print(f"  room {n:2d}: SNDOK {sim.c.m[0x8D]} with MIRROR {sim.b('MIRROR')}")
+            print(f"  room {n:2d}: SNDV {sim.c.m[L['SNDV']]:02X} with MIRROR {sim.b('MIRROR')}")
         elif n in (rooms[0], rooms[-1]) or n % 10 == 0:
             print(f"  room {n:2d} ok  ({cyc / 1022727:.2f} s of 6502 time at 1.02 MHz, display off)")
     print("room build:", "PASS" if not bad else f"FAIL ({bad} rooms)")
@@ -1173,6 +1463,8 @@ def main():
     bad += mirror_test(sim, art, h)
     bad += marks_test(sim, art, h)
     bad += fade_test(sim)
+    bad += bonus_test(sim)                                # (pokes the shown view: before a test that builds a room)
+    bad += storm_test(sim)
     bad += sound_test(sim)
     if os.environ.get("OBJECTS", "1") != "0":
         if os.environ.get("ENEMIES") != "only":

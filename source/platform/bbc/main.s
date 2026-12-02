@@ -133,7 +133,7 @@ EL_YH:  .res 2*EL_MAX
 EL_IMG: .res 2*EL_MAX
 FILEBLK: .res 18
 NAMEBUF: .res 8                 ; ":d.Gknn" CR
-ROOMON: .res 1                  ; a room is on the screen (bbcmark.s FADEOUT / FADEIN)
+ROOMON: .res 1                  ; a room is on the screen (far7.s FADEOUT / FADEIN / WIPEIN)
 BGBLKS: .res 1                  ; BGSWITCH: blocks to go before the background's second half
 SNDBASSN: .res 1                ; sound.s SNDBASS: updates since the last duh-dum
 PLAYERNAME: .res 25             ; playerName for the high scores (length, 24 characters)
@@ -162,10 +162,13 @@ LOOP:
 .ifdef DEBUG
         jsr RASTER_OFF
 .endif
-        jsr QUEUEFLIP
+        lda ROOMON
+        bne :+
+        FARCALL WIPEIN          ; (far7.s) the first frame of a new room: the Mac's wipe over the old one, or a cut
+:       jsr QUEUEFLIP
         lda ROOMON
         bne LOOP
-        FARCALL FADEIN          ; (bbcmark.s) the first frame of a new room is shown: the ink comes back
+        FARCALL FADEIN          ; (far7.s) the first frame of a new room is shown: the ink comes back
         jmp LOOP
 
 ; ===================================================================== far calls
@@ -253,7 +256,7 @@ ST40HI: .repeat 12, I
 
 ; one update (callable from the simulator)
 STEP:
-        jsr KEYS
+        FARCALL KEYS            ; (far7.s)
         lda PAUSED              ; paused: nothing moves, the screen is drawn as it is
         bne :+
         jsr LOGIC
@@ -335,55 +338,7 @@ INKEY:  eor #$FF
         cpx #$FF                ; Z = pressed
         rts
 
-; sets KEYS_NOW (core) for Z / X; T and R are edge-triggered
-KEYS:   lda #0
-        sta T5                  ; bit0 P (pause), bit1 Q (edge-detected)
-        lda #$37
-        jsr INKEY
-        bne :+
-        lda #1
-        sta T5
-:       lda #$10
-        jsr INKEY
-        bne :+
-        lda T5
-        ora #2
-        sta T5
-:       lda KEYPREV
-        eor #$FF
-        and T5
-        sta T6
-        lda T5
-        sta KEYPREV
-        lda T6
-        lsr
-        bcc :+
-        lda PAUSED              ; P: pause / go on (the strip says which)
-        eor #1
-        sta PAUSED
-        FARCALL MAKESTRIP
-:       lda T6
-        and #2
-        beq :+
-        lda PAUSED              ; Q while paused: end the game (to the title on the BBC)
-        beq :+
-        jmp GAMEEND
-:       lda #0                  ; the four control keys (PREF_KEYS: left, right, energy, band; the title's
-        sta KEYS_NOW            ;   key screen changes them)
-        ldx #3
-@k:     stx T3
-        lda PREF_KEYS,x
-        jsr INKEY
-        bne :+
-        ldx T3
-        lda KEYS_NOW
-        ora KEYMASK,x
-        sta KEYS_NOW
-:       ldx T3
-        dex
-        bpl @k
-        rts
-KEYMASK: .byte K_LEFT, K_RIGHT, K_ENERGY, K_BAND
+; KEYS: far7.s (bank 7)
 
 ; ===================================================================== timing display
 ; (DEBUG builds only: the paper turns cyan while the game computes a frame)

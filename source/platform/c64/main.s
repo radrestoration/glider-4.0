@@ -1,14 +1,13 @@
 ; Glider 4.0 -> C64: platform layer + main program.  PROTOTYPE (memory map, display and
 ; timing in platform.inc).  The shared core (source/core) does the game; this file:
-;   - KERNAL LOAD of the disc data (timed: CIA2 timers as a stopwatch, shown in the
-;     strip after each room build)
+;   - KERNAL LOAD of the disc data
 ;   - two hires bitmaps in VIC banks 2 and 3; when the core camera moves, the view is
 ;     redrawn into the hidden one a column per slice between updates, then the raster
 ;     IRQ flips (bank in $DD00, $D018) together with the sprite registers
 ;   - glider = 4 hires sprites (black and white layers, 2 wide), shadow = 2
 ;   - one update every 2 frames (30 per second on NTSC, as the Mac; 25 on PAL)
-; Keys: Z / X or joystick port 2 left / right; T = timing in the border (white: game
-; update, grey: redraw); R = next room (test).
+; Keys: Z / X or joystick port 2 left / right; SPACE or fire: band; RETURN battery; P pause (then Q
+; ends the game); V the vertical camera mode.
         .setcpu "6502"
 
 .include "core.inc"
@@ -16,6 +15,8 @@
 .include "core_data.inc"
 .include "c64_data.inc"
 .include "vars.s"
+; core marks.s's zero page, used above its include here (HAL_REFRESH): without this ca65 takes them as absolute
+.globalzp MK_ROW, MK_LAST, MK_BV, MK_B, MK_TV, MK_T0, MK_T1, MK_R, MK_L, MK_END, MK_C, MK_P
 
 .import __BSS_RUN__, __BSS_SIZE__
 .import __SPRSRC_LOAD__, __SPRSRC_RUN__, __SPRSRC_SIZE__, __IOCODE_SIZE__, __BURNSRC_SIZE__
@@ -33,6 +34,8 @@
 SRCP:   .res 2
 DSTP:   .res 2
 PICTAB: .res 2                  ; objects.s: the room's picture tables (CBASE 16, SHREDI 8, CHDR 4 per image)
+SNDV:   .res 3                  ; sound.s: jmp to the room file's engine (the IRQ) / rts
+SNDBV:  .res 3                  ;   jmp to its bass (core SOUNDBASS) / rts
 
 .bss
 FRAMES: .res 1                  ; raster IRQs
@@ -61,10 +64,17 @@ SPXH:   .res 1
 SPEN:   .res 1
 SPT:    .res 2
 KEYPREV: .res 1
-TIMING: .res 1
 ROOMON: .res 1                  ; a room is on the screen (0: the fade-in is still to do, no fade-out)
+WVALID: .res 1                  ; wipe.s: a room was shown before (0: the overlay - a new game: the fade)
+WROOM:  .res 2                  ;   ROOM, HOUSE shown last (the same again: the light switch, a cut)
+WP:     .res 2                  ;   WBAND: cell offset; the step a band
+WS:     .res 2
+WW:     .res 1
+WN:     .res 1
+WB:     .res 1
+HASWIN: .res 1                  ; storm.s: the room has a window (core STORMFLAG)
+STORMV: .res 3                  ;   jmp STORM / rts (core STORMTICK: jsr STORMV)
 NAMEBUF: .res 4
-NAMELEN: .res 1
 FX_SH:  .res 1                  ; HAL_PUTCH
 FX_HI:  .res 1
 FX_LO:  .res 1
@@ -118,6 +128,9 @@ STARTI:
         sta CINV
         lda #>IRQ
         sta CINV+1
+        lda #$60                ; no sound engine yet (sound.s SNDV / SNDBV: rts)
+        sta SNDV
+        sta SNDBV
         lda #<IRQRAM            ; the IRQ vector under the KERNAL ROM, for code that runs with all RAM
         sta $FFFE
         lda #>IRQRAM
@@ -228,7 +241,7 @@ LOOP:
         jmp @slice
 @on:    lda ROOMON
         bne :+
-        jsr FADEIN              ; ... and it is shown: fade it in
+        jsr WIPEIN              ; ... and it is shown: wipe / cut / fade it in (wipe.s, at $C800)
 :       lda FRAMES
         sec
         sbc LASTUPD
@@ -370,48 +383,35 @@ IRQBODY:
         sta SPCOL+7
         lda #0
         sta NEWSPR
-@done:  lda SNDOK               ; sound.s, a window of the room file
-        beq :+
-        jsr SNDWIN+1
-:       rts
+@done:  jmp SNDV                 ; sound.s: the room file's engine, or rts
 
 ; ===================================================================== keyboard
-; Z (row 1 col 4), X (row 2 col 7), T (row 2 col 6), R (row 2 col 1): VICE
-; gtk3_pos.vkm; joystick port 2 on $DC00 bits 2/3 (left/right)
-KEYS:   lda #%11111011          ; row 2: X, T, R
-        sta CIA1PRA
-        lda CIA1PRB
+; Z (row 1 col 4), X (row 2 col 7): VICE gtk3_pos.vkm; joystick port 2 on $DC00 bits 2/3
+; (left/right), bit 4 fire
+KEYS:   lda #%11111011          ; row 2: X
+        jsr ROWRD
         sta T5
         lda #%11111101          ; row 1: Z
-        sta CIA1PRA
-        lda CIA1PRB
+        jsr ROWRD
         sta T6
         lda #$FF
         sta CIA1PRA
         lda CIA1PRA             ; joystick 2
         sta T2
         lda #%11011111          ; row 5: P (bit 1)
-        sta CIA1PRA
-        lda CIA1PRB
+        jsr ROWRD
         and #%00000010
         eor #%00000010
         lsr
         sta T1                  ; bit 0 = P down
         lda #%01111111          ; row 7: Q (bit 6)
-        sta CIA1PRA
-        lda CIA1PRB
+        jsr ROWRD
         and #%01000000
-        eor #%01000000
-        lsr
-        lsr
-        lsr
-        lsr
-        lsr
-        ora T1
-        sta T1                  ; bit 1 = Q down
-        lda #%11110111          ; row 3: V (bit 7)
-        sta CIA1PRA
-        lda CIA1PRB
+        bne :+
+        inc T1                  ; bit 1 = Q down
+        inc T1
+:       lda #%11110111          ; row 3: V (bit 7)
+        jsr ROWRD
         and #%10000000
         bne :+
         lda T1
@@ -449,17 +449,16 @@ KEYS:   lda #%11111011          ; row 2: X, T, R
 :       lda #0
         sta KEYS_NOW
         lda #%11111110          ; row 0 col 1: RETURN (battery)
-        sta CIA1PRA
-        lda CIA1PRB
+        jsr ROWRD
         and #%00000010
         bne :+
         lda #K_ENERGY
         sta KEYS_NOW
-:       lda #%01111111          ; row 7 col 4: SPACE (band)
-        sta CIA1PRA
-        lda CIA1PRB
+:       lda #%01111111          ; row 7 col 4: SPACE (band), or joystick fire (T2, the same bit)
+        jsr ROWRD
         ldx #$FF
         stx CIA1PRA
+        and T2
         and #%00010000
         bne :+
         lda KEYS_NOW
@@ -478,13 +477,16 @@ KEYS:   lda #%11111011          ; row 2: X, T, R
         and #%00001000
         beq @right
         rts
-@left:  lda KEYS_NOW
-        ora #K_LEFT
+@left:  lda #K_LEFT
+        bne @set
+@right: lda #K_RIGHT
+@set:   ora KEYS_NOW
         sta KEYS_NOW
         rts
-@right: lda KEYS_NOW
-        ora #K_RIGHT
-        sta KEYS_NOW
+
+; A = the keyboard row to select (its bit 0) -> A = the columns (0 = down)
+ROWRD:  sta CIA1PRA
+        lda CIA1PRB
         rts
 
 ; ===================================================================== disc (HAL)
@@ -524,6 +526,7 @@ FADESTEP:
         rts
 
 ; both screens' 1000 colour bytes := A (sprite pointers are written by HAL_ROOMREADY)
+.segment "FARCODE2"             ; (in HIRAM: room for the sounds' calls in the main program)
 FILLSCR:
         ldy #0
 :       sta SCREEN_A,y
@@ -537,19 +540,8 @@ FILLSCR:
         iny
         bne :-
         rts
+.code
 
-; the first view of a new room is on the screen: it fades in (sprites off until it is there)
-FADEIN: lda #0
-        sta SPENA
-        ldx #3
-:       lda FADEC,x
-        jsr FADESTEP
-        dex
-        bpl :-
-        lda #1
-        sta ROOMON
-        sta NEWSPR
-        rts
 
 ; A = group number -> "G<nn>" to LOADBUF
 HAL_LOADGROUP:
@@ -668,8 +660,7 @@ LOADFAIL:
         lda #2
         sta BORDER
 :       lda #%01111111
-        sta CIA1PRA
-        lda CIA1PRB
+        jsr ROWRD
         and #%00010000
         beq :+
         lda #$FF
@@ -687,7 +678,8 @@ LOADFAIL:
 ; the room is built: rebuild the screens (colours, sprite
 ; pointers), both views invalid; the main loop redraws and the first flip shows it
 HAL_ROOMREADY:
-        lda #$11                ; white on white: FADEIN brings the ink back once the first view is shown
+        jsr WIPECOPY            ; (wipe.s: from the build window to $C800)
+        lda #$11                ; white on white: WIPEIN brings the ink back once the first view is shown
         jsr FILLSCR
         ldx #5
 :       txa
@@ -1155,15 +1147,7 @@ SPRPOS:
         cmp #$FF
         bne :+
         rts
-:       sta T0                  ; T1:T0 = view x * 8
-        lda #0
-        asl T0
-        rol
-        asl T0
-        rol
-        asl T0
-        rol
-        sta T1
+:       jsr MUL8T               ; T1:T0 = view x * 8
         sec                     ; SPT = GX - view x*8 + 24
         lda GX
         sbc T0
@@ -1171,41 +1155,21 @@ SPRPOS:
         lda GX+1
         sbc T1
         sta SPT+1
-        clc
-        lda SPT
-        adc #24
-        sta SPT
-        bcc :+
-        inc SPT+1
-:       ldx #0                  ; sprites 0, 2, 4 at SPT; 1, 3, 5 at SPT+24
-        jsr SETX
-        ldx #2
-        jsr SETX
-        ldx #4
-        jsr SETX
-        clc
-        lda SPT
-        adc #24
-        sta SPT
-        bcc :+
-        inc SPT+1
-:       ldx #1
-        jsr SETX
-        ldx #3
-        jsr SETX
+        jsr ADD24
+        ldx #4                  ; sprites 0, 2, 4 at SPT; 1, 3, 5 at SPT+24
+:       jsr SETX
+        dex
+        dex
+        bpl :-
+        jsr ADD24
         ldx #5
-        jsr SETX
+:       jsr SETX
+        dex
+        dex
+        bpl :-
         ldx SHOWN               ; T1:T0 = view y * 8
         lda VIEWY,x
-        sta T0
-        lda #0
-        asl T0
-        rol
-        asl T0
-        rol
-        asl T0
-        rol
-        sta T1
+        jsr MUL8T
         sec                     ; glider Y = GY - T + 50
         lda GY
         sbc T0
@@ -1221,7 +1185,12 @@ SPRPOS:
         tax
         lda #>FLOORY
         sbc T1
-        jsr SETY
+        bne :+                  ; the height cue (user 2026-12-01): the floor below the view -> the shadow on
+        cpx #200-11+1           ;   the screen's bottom lines (screen y 189: its 11 lines end at 199)
+        bcc :++
+:       ldx #200-11
+        lda #0
+:       jsr SETY
         ldy #5
         jsr YSET5
         lda #3                  ; band and floating score (sprites 6, 7)
@@ -1229,6 +1198,27 @@ SPRPOS:
         lda #1
         sta NEWSPR
         rts
+
+; A -> T1:T0 = A * 8
+MUL8T:  sta T0
+        lda #0
+        asl T0
+        rol
+        asl T0
+        rol
+        asl T0
+        rol
+        sta T1
+        rts
+
+; SPT += 24
+ADD24:  clc
+        lda SPT
+        adc #24
+        sta SPT
+        bcc :+
+        inc SPT+1
+:       rts
 
 ; X = sprite: X position SPT (on screen if 0..511), enable bit kept for SETY to mask
 SETX:   lda SPT+1
@@ -1402,6 +1392,9 @@ HAL_PUTCH:
 .include "marks.s"             ; (core) vent markers, then their C64 half
 .include "markhal.s"
 .include "sound.s"             ; (a window of the room files, as the markers)
+.include "wipe.s"              ; (in the build window, run at $C800)
+.include "tbbox.s"             ; (the build window's end, $BF40: still there while the room is played)
+.include "storm.s"             ; (the play-time window of rooms with a window, $9300)
 PLAYERNAME = $02A7              ; playerName for the high scores (length, 24): KERNAL-free RAM, kept all session
 .include "ovl.s"
 

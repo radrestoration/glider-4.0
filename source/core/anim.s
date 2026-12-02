@@ -201,14 +201,12 @@ AN_MOVE:
 :       stx AN_I
         lda AN_UNS,x
         beq @seen
-        sec                     ; TickCount > tickStamp: in it comes
+        sec                     ; TickCount > tickStamp: in it comes (the 16-bit difference's sign: GTICK wraps)
         lda AN_TSL,x
         sbc GTICK
         lda AN_TSH,x
         sbc GTICK+1
-        bvc :+
-        eor #$80
-:       bpl @skip
+        bpl @skip
         jsr RESETAN             ; ResetAnimate(-1, i)
         lda #0
         sta AN_UNS,x

@@ -2,10 +2,10 @@
 ; The first program on the disc (!BOOT: *SRLOAD the sideways banks, then *RUN TITLE); it
 ; chains the game (*LOAD BOOTI, *RUN GAME).  After a game the game-over overlay runs it
 ; again.  Mac "idle" mode: the room picture with a glider and a paper plane flying across;
-; the menu: start, high scores, how to play.
+; the menu: start, high scores, how to play, sound, controls, about.
 ;
 ; Screens: tools/title_assets.py draws them (TMENU: the backdrop with the title and the menu
-; panel; THELP1/2); this program unpacks them with the game's LZSA2 decoder, which !BOOT
+; panel; THELP: both help pages; TABOUT: the About page and its icons); this program unpacks them with the game's LZSA2 decoder, which !BOOT
 ; put in bank 7 at &BED0:
 ;   TMENU -> bank 7 &8000 (the clean copy the sprites are erased from) -> the screen
 ;   THELP -> straight onto the screen (the packed file, loaded to end at &5800, is just
@@ -18,10 +18,10 @@
 .include "title_data.inc"
 .include "gfx.inc"
 .include "title_zp.inc"          ; SRC DP P2 PTR T0 T1 T2 T5 T6: where the game has them (DEC7)
+.include "title_idle.inc"
 
 .define LZSEG "CODE"            ; the decoder (core lzsa2.s) is part of this program: it must write bank 4
 PACKEND = $5800                 ; packed files are loaded to end here (they carry their length)
-SPRBASE = $3000                 ; TSPR (loaded here)
 K_UP    = $39
 K_DOWN  = $29
 K_RET   = $49
@@ -40,11 +40,14 @@ SPR_H:  .res 1
 SPR_C:  .res 1                  ; byte column (signed)
 SPR_R:  .res 1                  ; row
 SPR_Y:  .res 1
+PE:     .res 2                  ; UNPACKPE: the end of the packed part
 
 .bss
 CURBANK: .res 1
 FILEBLK: .res 18
 MSEL:   .res 1                  ; selected menu item
+HSEL:   .res 1                  ; Choose house: the house the bar is on
+HCY:    .res 1
 KI:     .res 1                  ; Controls: the action
 KPREV:  .res 1                  ; keys down last time: bit 0 up, 1 down, 2 RETURN / SPACE
 XL:     .res 2                  ; the two sprites: x (lo, hi)
@@ -53,7 +56,9 @@ GFXVARS
 SCOREVARS
 TSPRVARS
 LETUP:  .res 1
+IDLEVARS
 SCBUF_END:
+SPRBASE:                        ; TSPR is loaded here (the flyers, then the idle tips' pictures)
 
 .code
 ; ===================================================================== start
@@ -69,6 +74,8 @@ ENTRY:
         inx
         stx PREF_SOUND
         stx PREF_OLDBRK+1       ; (no fault catcher: gover.s CHAIN)
+        lda #0                  ; The House
+        jsr SETHOUSE
         lda #$A5
         sta PREF_MAGIC
         jsr LOADPREFS           ; (the defaults are in: the saved ones over them, if the disc has them)
@@ -97,17 +104,32 @@ ENTRY:
         lda #0
         sta MSEL
         sta KPREV
+        sta IDLEON
+        jsr IDLERESET
         jsr SHOWMENU
         jsr SPRINIT
 
 MENU_EXTRA = 1                  ; (title_loop.s: the items after "How to play" go to MENUEXTRA)
+IDLE_TIPS = 1                   ; (title_loop.s: IDLE every pass)
+IDLEKEY = SCANKEY               ; (title_idle.s)
+ABKEY = KEYCHK
+ABOUT_SETV = 75                 ; 90 ticks in 50 Hz vsyncs
+.macro IDLE_PANELPAGE           ; IDLE_PANEL is in bank 4
+        lda #4
+        jsr HAL_PAGE
+.endmacro
 .include "title_loop.s"
 
 ; ---------------------------------------------------------------- chain to the game
 ; BOOTI (the game's start-up code) goes to &5610, below the screen; the game then runs
 ; and replaces this program (it loads over &0E00 - nothing returns)
 STARTGAME:
-        lda PREF_OLDBRK+1       ; gover.s CHAIN's fault catcher: the old BRK vector back (the game loads over it)
+        jsr DISCCHK             ; the house's disc in the drive (or back to the menu)
+        bcc :+
+        jsr SHOWMENU
+        jsr SPRINIT
+        jmp LOOP
+:       lda PREF_OLDBRK+1       ; gover.s CHAIN's fault catcher: the old BRK vector back (the game loads over it)
         beq :+
         sei
         sta BRKV+1
@@ -150,6 +172,7 @@ SHOWMENU:
         dex
         bne :-
         jsr DRAWSTATE
+        jsr DRAWHOUSE
         lda MSEL
         jmp INVBAR
 
@@ -165,29 +188,32 @@ LOADMENU:
         jsr HAL_PAGE
         ldx #<$8000
         ldy #>$8000
-        jmp UNPACKTO
+        jsr UNPACKTO
+        ldx #<IDLE_PANEL        ; (the picture under the panel, for the idle tips)
+        ldy #>IDLE_PANEL
+        jmp UNPACKPE
 
 ; page A of the help (1, 2)
-HELP:   lda #<THELP1NAME
-        ldx #>THELP1NAME
+; (THELP: page 2 packed, then page 1 packed - one catalogue entry)
+HELP:   lda #<THELPNAME
+        ldx #>THELPNAME
         ldy #0
-        jsr SHOWPAGE
-        bcs @rts                ; ESCAPE: back to the menu
-        lda #<THELP2NAME
-        ldx #>THELP2NAME
-        ldy #0
-        jmp SHOWPAGE
-@rts:   rts
-
-; name A/X -> straight onto the screen, then a key: C=1 if it was ESCAPE
-SHOWPAGE:
         jsr LOADPACKED
         ldx #<$5800
         ldy #>$5800
-        jsr UNPACKTO
+        jsr UNPACKTO            ; page 1
+        jsr ANYKEY
+        bcs @rts                ; ESCAPE: back to the menu
+        ldx #<$5800
+        ldy #>$5800
+        jsr UNPACKPE            ; page 2, from just below page 1
         jmp ANYKEY
+@rts:   rts
 
-SCORES: jsr LOADSC
+SCORES: jsr DISCCHK             ; (the house's file has its scores: on the disc in the drive?)
+        bcc :+
+        rts
+:       jsr LOADSC
         lda #$FF                ; no new entry to mark
         sta GO_RANK
         jsr DRAWHI
@@ -197,7 +223,14 @@ SCORES: jsr LOADSC
 ANYKEY: lda #0
         sta LETUP
 @w:     jsr VSYNC
-        lda #K_ESC
+        jsr KEYCHK
+        bcc @w
+        lsr a
+        rts
+
+; the keys once (LETUP = 0 first): C=0 nothing yet; C=1 RETURN / SPACE (once all keys have been up), A = 0,
+; or ESCAPE, A = 1
+KEYCHK: lda #K_ESC
         jsr INKEY
         beq @esc
         lda #K_RET
@@ -208,12 +241,257 @@ ANYKEY: lda #0
         beq @dn
         lda #1
         sta LETUP
-        bne @w
-@dn:    lda LETUP
-        beq @w
         clc
         rts
-@esc:   sec
+@dn:    lda LETUP
+        cmp #1
+        lda #0
+        rts
+@esc:   lda #1
+        sec
+        rts
+
+; ===================================================================== About (the Mac's About box:
+; G-IdleUtils.p DoAbout / idleFilter).  The page as tools/title_assets.py laid it out, then the slideshow
+; in its 3 x 3 icon grid: every 90 ticks (75 vsyncs) the next of the 4 sets, the 9 icons one by one with
+; 2 ticks before each.  The page opens with set ABOUT_SET0 (DITL 228's icons), screenNum = 0: then 1 2 3 0 ...
+; TABOUT: the packed icons, then the packed page (each with its length after it)
+ABOUT:  lda #<TABOUTNAME
+        ldx #>TABOUTNAME
+        ldy #0
+        jsr LOADPACKED
+        ldx #<$5800
+        ldy #>$5800
+        jsr UNPACKTO
+        lda #4
+        jsr HAL_PAGE
+        ldx #<ABOUT_ICONS
+        ldy #>ABOUT_ICONS
+        jsr UNPACKPE
+        jsr ABSHOW              ; (title_idle.s; RETURN, SPACE, ESCAPE: back)
+        jmp LOADMENU            ; (the icons were where the picture under the panel is)
+
+        .assert SPRBASE + TSPR_LEN <= PACKEND - THELP_LEN, error, "THELP would load over TSPR"
+        .assert SPRBASE + TSPR_LEN <= PACKEND - TMENU_LEN, error, "TMENU would load over TSPR"
+        .assert SPRBASE + TSPR_LEN <= PACKEND - TABOUT_LEN, error, "TABOUT would load over TSPR"
+
+.include "title_idle.s"
+
+; ===================================================================== the houses (user 2026-12-01: every house, chosen
+; from the menu; "Program on every disc").  PREF_HOUSE / PREF_HDRV (platform.inc) tell the game which house file to
+; open; tools/title_assets.py house_list (HNLO / HNHI names, HDISC, HDRVB) from tools/bbc_assets.py disc_layout.
+; A = house -> PREF_HOUSE, PREF_HDRV
+SETHOUSE:
+        sta PREF_HOUSE
+        tax
+        lda HDRVB,x
+        sta PREF_HDRV
+        rts
+
+; "House: <name>  (disc n)" on the menu's line 236 (white on the black floor)
+STR_HOUSE: PSTR "House: "
+STR_DISC:  PSTR "  (disc "
+STR_DISCN: PSTR "disc "
+DRAWHOUSE:
+        ldy #236
+:       jsr HLINE
+        iny
+        cpy #245
+        bne :-
+        lda #0
+        sta TGTOFF
+        lda #1
+        sta INK
+        sta SCALE
+        jsr XMAXALL
+        ldx #24
+        ldy #236
+        jsr PEN
+        lda #<STR_HOUSE
+        ldx #>STR_HOUSE
+        jsr OPSTRA
+        jsr HNAMEOUT
+        lda #<STR_DISC
+        ldx #>STR_DISC
+        jsr OPSTRA
+        ldx PREF_HOUSE
+        lda HDISC,x
+        ora #'0'
+        jsr OPUTCH
+        lda #')'
+        jmp OPUTCH
+HNAMEOUT:
+        ldx PREF_HOUSE
+HNAMEX: lda HNHI,x
+        pha
+        lda HNLO,x
+        tay
+        pla
+        tax
+        tya
+        jmp OPSTRA
+
+; Choose house: the list, the bar on the house chosen; Up / Down, RETURN / SPACE, ESCAPE back
+STR_CHOOSE: PSTR "Choose a house"
+STR_CHFOOT: PSTR "Up / Down, then RETURN or SPACE.   ESC: back"
+HROW0 = 40                      ; the first house's line, then every HPITCH
+HPITCH = 16
+CHOOSE: lda #0
+        sta TGTOFF
+        sta INK
+        jsr FILL
+        lda #2
+        sta SCALE
+        jsr XMAXALL
+        ldx #92
+        ldy #8
+        jsr PEN
+        lda #<STR_CHOOSE
+        ldx #>STR_CHOOSE
+        jsr OPSTRA
+        lda #1
+        sta SCALE
+        ldx #44
+        ldy #244
+        jsr PEN
+        lda #<STR_CHFOOT
+        ldx #>STR_CHFOOT
+        jsr OPSTRA
+        ldx #0
+@l:     stx KI
+        txa                     ; the line: HROW0 + 2 + n * HPITCH
+        asl a
+        asl a
+        asl a
+        asl a
+        adc #HROW0+3
+        sta HCY
+        ldx #32
+        ldy HCY
+        jsr PEN
+        ldx KI
+        jsr HNAMEX
+        ldx #232
+        ldy HCY
+        jsr PEN
+        lda #<STR_DISCN         ; "disc n"
+        ldx #>STR_DISCN
+        jsr OPSTRA
+        ldx KI
+        lda HDISC,x
+        ora #'0'
+        jsr OPUTCH
+        ldx KI
+        inx
+        cpx #HOUSE_N
+        bne @l
+        lda PREF_HOUSE
+        sta HSEL
+        jsr HBAR
+        lda #$FF                ; (the RETURN that chose this item is no edge)
+        sta KPREV
+@k:     jsr VSYNC
+        lda #K_ESC
+        jsr INKEY
+        beq @rts
+        jsr KEYS
+        tax
+        and #4
+        bne @pick
+        txa
+        and #3
+        beq @k
+        pha
+        jsr HBAR
+        pla
+        lsr a
+        bcc @dn
+        lda HSEL
+        bne :+
+        lda #HOUSE_N
+:       sec
+        sbc #1
+        jmp @set
+@dn:    ldx HSEL
+        inx
+        cpx #HOUSE_N
+        bcc :+
+        ldx #0
+:       txa
+@set:   sta HSEL
+        jsr HBAR
+        jmp @k
+@pick:  lda HSEL
+        jsr SETHOUSE
+        jmp SAVEPREFS
+@rts:   rts
+
+; the bar on house HSEL: its 14 lines inverted
+HBAR:   lda HSEL
+        asl a
+        asl a
+        asl a
+        asl a
+        adc #HROW0
+        tay
+        ldx #14
+:       jsr INVLINE
+        iny
+        dex
+        bne :-
+        rts
+
+; is the chosen house's first file on the disc in the drive?  If not: "Please put in disc n" until it is (SPACE
+; looks again) or ESCAPE (C=1)
+STR_PUT:   PSTR "Please put in disc "
+STR_FOR:   PSTR "for "
+STR_PUTK:  PSTR "then press SPACE.     ESC: back"
+DISCCHK:
+        jsr SCSETN              ; (scores.s: SCNAME = the house's first file)
+        lda #<SCNAME
+        sta GOBLK
+        lda #>SCNAME
+        sta GOBLK+1
+        lda #5                  ; OSFILE 5: its catalogue entry - type 1: there
+        jsr SCFILE
+        bcs :+
+        lda GO_I
+        cmp #1
+        bne :+
+        clc
+        rts
+:       lda #0
+        sta TGTOFF
+        sta INK
+        jsr FILL
+        lda #1
+        sta SCALE
+        jsr XMAXALL
+        ldx #80
+        ldy #100
+        jsr PEN
+        lda #<STR_PUT
+        ldx #>STR_PUT
+        jsr OPSTRA
+        ldx PREF_HOUSE
+        lda HDISC,x
+        ora #'0'
+        jsr OPUTCH
+        ldx #80
+        ldy #116
+        jsr PEN
+        lda #<STR_FOR
+        ldx #>STR_FOR
+        jsr OPSTRA
+        jsr HNAMEOUT
+        ldx #80
+        ldy #140
+        jsr PEN
+        lda #<STR_PUTK
+        ldx #>STR_PUTK
+        jsr OPSTRA
+        jsr ANYKEY              ; C=1: ESCAPE
+        bcc DISCCHK
         rts
 
 ; ===================================================================== sound and controls (the Mac's
@@ -233,10 +511,28 @@ LBLLO:  .byte <STR_L0, <STR_L1, <STR_L2, <STR_L3
 LBLHI:  .byte >STR_L0, >STR_L1, >STR_L2, >STR_L3
 KROW0 = 64                      ; the first action's line, then every 24
 
-; the preferences are the last 8 bytes of the SCORES file: keys (4), sound, 2 spare, $A5
-SCPREF = SCBUF + SCLEN
+; A = OSFILE action for the name at GOBLK, the block's addresses set by the caller (the preferences, OSFILE 5):
+; C=1: a disc error
+SCFILE: sta GO_K
+        lda #<@go
+        ldx #>@go
+        jmp SAFE
+@go:    lda GO_K
+        ldx #<GOBLK
+        ldy #>GOBLK
+        jsr OSFILE
+        sta GO_I                ; (the object type: OSFILE 5)
+        clc
+        rts
+
+; the preferences: the PREFS file (8 bytes: keys (4), sound, 2 spare, $A5) on drive 0 of the disc in the drive
+.bss
+SCPREF: .res 8
+.code
 LOADPREFS:
-        jsr LOADSC
+        lda #$FF
+        jsr PREFBLK
+        bcs @rts
         lda SCPREF+7
         cmp #$A5
         bne @rts
@@ -245,18 +541,53 @@ LOADPREFS:
         sta PREF_KEYS,x
         dex
         bpl :-
+        lda SCPREF+5            ; the house chosen last
+        cmp #HOUSE_N
+        bcs @rts
+        jmp SETHOUSE
 @rts:   rts
 
 SAVEPREFS:
-        jsr LOADSC
         ldx #4
 :       lda PREF_KEYS,x
         sta SCPREF,x
         dex
         bpl :-
+        lda PREF_HOUSE
+        sta SCPREF+5
+        lda #0
+        sta SCPREF+6
         lda #$A5
         sta SCPREF+7
-        jmp SAVESC
+        lda #0
+; A = OSFILE action for PREFS at SCPREF (load / save): C=1 a disc error
+PREFBLK:
+        pha
+        lda #<PREFNAME
+        sta GOBLK
+        lda #>PREFNAME
+        sta GOBLK+1
+        ldx #2                  ; load, exec, start: SCPREF; end: SCPREF + 8
+        lda #<SCPREF
+        ldy #>SCPREF
+        jsr BLKADR
+        ldx #6
+        lda #<SCPREF
+        ldy #>SCPREF
+        jsr BLKADR
+        ldx #10
+        lda #<SCPREF
+        ldy #>SCPREF
+        jsr BLKADR
+        ldx #14
+        lda #<(SCPREF+8)
+        ldy #>(SCPREF+8)
+        jsr BLKADR
+        lda #0
+        sta GOBLK+6             ; (load: at the address given)
+        pla
+        jmp SCFILE
+PREFNAME: .byte ":0.PREFS",13
 
 ; the sound item's state ("on" / "off"), after the item's text
 DRAWSTATE:
@@ -286,9 +617,15 @@ DRAWSTATE:
         ldx #>STR_ON
         jmp OPSTRA
 
-; A = menu item 3 / 4
+; A = menu item 3 / 4 / 5 / 6
 MENUEXTRA:
-        cmp #3
+        cmp #6
+        bne :+
+        jmp CHOOSE
+:       cmp #5
+        bne :+
+        jmp ABOUT
+:       cmp #3
         bne CONTROLS
         ldx PREF_SOUND          ; Sound: on (effects and the room music) -> fx (effects only) -> off -> on
         lda SNDNEXT,x
@@ -564,15 +901,33 @@ LDO:    sta FILEBLK+6
 
 ; the packed file just loaded -> unpacked to X/Y (bank 4 paged by the caller for the clean copy, else main RAM)
 UNPACKTO:
+        lda #<PACKEND
+        sta PE
+        lda #>PACKEND
+        sta PE+1
+; the packed part that ends at PE (its length is the word before PE) -> X/Y; PE = its start, where the part
+; before it (TABOUT: the icons) ends
+UNPACKPE:
         stx DP
         sty DP+1
         sec
-        lda #<(PACKEND-2)
-        sbc PACKEND-2
-        sta SRC
-        lda #>(PACKEND-2)
-        sbc PACKEND-1
+        lda PE
+        sbc #2
+        sta PE
+        bcs :+
+        dec PE+1
+:       ldy #0
+        sec
+        lda PE
+        sbc (PE),y
+        tax
+        iny
+        lda PE+1
+        sbc (PE),y
+        sta PE+1
         sta SRC+1
+        stx PE
+        stx SRC
         jmp LZSA2
 
 HAL_PAGE:
@@ -584,9 +939,9 @@ HAL_PAGE:
 :       rts
 
 TMENUNAME:  .byte ":0.TMENU",13
-THELP1NAME: .byte ":0.THELP1",13
-THELP2NAME: .byte ":0.THELP2",13
+THELPNAME:  .byte ":0.THELP",13
 TSPRNAME:   .byte ":0.TSPR",13
+TABOUTNAME: .byte ":0.TABOUT",13
 
 VDUINIT:
         .byte 22,4              ; MODE 4

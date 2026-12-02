@@ -2,7 +2,9 @@
 """Headless test of the C64 overlay (ovl.s: title, closing animation, game over) in sim_test.py's machine:
   title      the menu screen (TMENU + the highlight bar) and the flying glider / paper plane, pixel-exact;
              CRSR DOWN, SHIFT+CRSR, joystick up / down move the bar; the four help pages (THELP1-4) and
-             RUN/STOP; the high-score table (model of DrawHiScores at the C64's 9-line pitch)
+             RUN/STOP; the high-score table (model of DrawHiScores at the C64's 9-line pitch); About: page 1,
+             page 2 and the slideshow's sets 1 2 3 0; the idle tips: up after the timer, every pass against
+             title_assets.IdleModel for 3 tips, all 11 tips and 3 x 20 DoAnimates called directly, a key wakes
   game over  GAMEEND with a score that makes the table: OVL loaded, the name typed through GETIN
              (SHIFT+Z, e, d, RETURN), SCORES scratched and saved with the new entry at the right rank,
              the table drawn with that row inverted, then back to the title and into a new game
@@ -57,6 +59,16 @@ def sw(sim, name):
 # ------------------------------------------------------------------ models
 MENU, BAR = oa.menu_screen(ART)
 HELP = oa.help_pages(ART)
+RES = ta.rez.load()
+SETS = ta.about_icons(RES)
+ABOUT1, ABOUT2 = oa.about_pages(RES, SETS)
+
+
+def about2(s):
+    img = ABOUT2.copy()
+    y, x = oa.AB_ICROW * 8, oa.AB_ICCOL * 8
+    img[y:y + 96, x:x + 96] = SETS[s]
+    return img
 FLY = [(st.md.GLIDE[0], oa.FLY_Y[0]), ((0, 318, 35, 333), oa.FLY_Y[1])]
 
 
@@ -168,6 +180,7 @@ def title_test(sim):
         to(sim, "OVL::LOOP")
     check("menu, item 1", sim.displayed(8), menu_model(sim, 0))
     bad = 0
+    sim.c.m[sim.L["OVL::IDLEW"]:sim.L["OVL::IDLEW"] + 2] = b"\xff\xff"   # (no idle tips in this check)
     for k in range(900):                                  # every pass for a while: the two cross and overlap
         to(sim, "OVL::LOOP")
         bad += (sim.displayed(8) != menu_model(sim, 0)).any()
@@ -209,12 +222,89 @@ def title_test(sim):
     check("high scores", sim.displayed(8), table_model(tab, 99))
     frames(sim, 3, [SPACE])
     to(sim, "OVL::LOOP")
+    # About: page 1, SPACE, page 2 with the slideshow, SPACE: the menu
+    press(sim, joy=2)
+    press(sim, joy=2)
+    ok("joystick down x 2: About", sim.b("OVL::MSEL") == 3, sim.b("OVL::MSEL"))
+    check("menu, item 4", sim.displayed(8), menu_model(sim, 3))
+    to(sim, "OVL::ANYKEY", [RET])
+    frames(sim, 2)
+    check("About page 1", sim.displayed(8), ABOUT1)
+    sim.c.keys = {SPACE}
+    for _ in range(3):
+        f = sim.b("FRAMES")
+        while sim.b("FRAMES") == f:
+            sim.tick()
+    to(sim, "OVL::ABSHOW", [SPACE])
+    check("About page 2", sim.displayed(8), about2(ta.AB_SET0))
+    for k, st_ in ((1, 1), (2, 2), (3, 3), (4, 0)):
+        frames(sim, 108 if k > 1 else 108 + 3)
+        check(f"About: set {st_}", sim.displayed(8), about2(st_))
+    frames(sim, 3, [SPACE])
+    to(sim, "OVL::LOOP")
+    ok("About files", all(n in sim.loads for n in ("TABOUT1", "TABICN", "TABOUT2")), sim.loads)
+    ok("back from About", sim.b("OVL::MSEL") == 3)
+    check("menu after About", sim.displayed(8), menu_model(sim, 3))
+    idle_test(sim)
+
+
+def idle_test(sim):
+    """the Mac's idle tips (title_idle.s) against title_assets.IdleModel"""
+    L, m = sim.L, sim.c.m
+    region = slice(76, 169)                               # the panel / the box (the flyers end at line 73)
+    to(sim, "OVL::LOOP")
+    want = m[L["OVL::IDLEW"]] | m[L["OVL::IDLEW"] + 1] << 8
+    at = None
+    for k in range(want + 5):
+        to(sim, "OVL::LOOP")
+        if sim.b("OVL::IDLEON"):
+            at = k + 1
+            break
+    ok(f"tips up after {at} passes without a key", at == want, want)
+    ok("tips' files", sim.loads[-2:] == ["TIDLE", "TPANEL"], sim.loads[-3:])
+    model = ta.IdleModel(ART, RES, menu_model(sim, 3), BAR, oa.IDLE_C64, oa.backdrop(ART))
+    model.new_mode(sim.b("OVL::DEMOM"))
+    wrong, count, modes = 0, 0, [sim.b("OVL::DEMOM")]
+    wrong += (sim.displayed(8)[region] != model.img[region]).any()
+    for k in range(3 * oa.IDLE_C64["new"]):
+        to(sim, "OVL::LOOP")
+        count += 1
+        if count >= oa.IDLE_C64["new"]:
+            count = 0
+            model.new_mode(sim.b("OVL::DEMOM"))
+            modes.append(sim.b("OVL::DEMOM"))
+        if model.mode < 4:
+            model.animate()
+        if (sim.displayed(8)[region] != model.img[region]).any():
+            wrong += 1
+            if wrong == 1:
+                d = np.argwhere(sim.displayed(8)[region] != model.img[region])
+                print(f"    pass {k + 1}, mode {model.mode}: {len(d)} px, first {d[0]}")
+    ok(f"tips {modes}, every pass", wrong == 0 and len(modes) == 4 and all(1 <= x <= 11 for x in modes),
+       f"{wrong} wrong")
+    for mode in range(1, 12):
+        sim.c.a = mode
+        sim.call(L["OVL::NEWMODE"])
+        model.new_mode(mode)
+        check(f"tip {mode}", sim.displayed(8)[region], model.img[region])
+        if mode < 4:
+            wrong = 0
+            for _ in range(20):
+                sim.call(L["OVL::DOANIM"])
+                model.animate()
+                wrong += int((sim.displayed(8)[region] != model.img[region]).any())
+            ok("  20 DoAnimates", wrong == 0, f"{wrong} wrong")
+    press(sim, [CRSR])                                    # a key: the menu, the bar not moved
+    ok("woken, bar not moved", sim.b("OVL::MSEL") == 3 and not sim.b("OVL::IDLEON"), sim.b("OVL::MSEL"))
+    to(sim, "OVL::LOOP")
+    check("menu after the tips", sim.displayed(8), menu_model(sim, 3))
 
 
 def gameover_test(sim):
     print("game over:")
     L, m = sim.L, sim.c.m
-    press(sim, joy=1)                                     # "Start game"
+    press(sim, joy=2)                                     # "Start game" (from About: down wraps round)
+    ok("Start game", sim.b("OVL::MSEL") == 0, sim.b("OVL::MSEL"))
     to(sim, "STEP", [RET])
     m[L["ROOM"]] = 3
     m[L["SUPP"]], m[L["SUPP"] + 1], m[L["SUPP"] + 2] = 5000 & 255, 5000 >> 8, 0

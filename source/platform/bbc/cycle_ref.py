@@ -85,7 +85,7 @@ class Cycles:
     def step(self):
         self.tick = (self.tick + 2) & 0xFFFF
         self.flip ^= 1
-        past = lambda v: s16(self.tick - v) > 0
+        past = lambda v: (v - self.tick) & 0x8000 != 0     # (cycles.s TICKPAST: the difference's sign)
         for c in self.obj:
             k, e = c["kind"], self.ev[c["tied"]]
             if k == CANDLE:

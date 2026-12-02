@@ -408,15 +408,13 @@ CYMOVE:
         jmp @n
 
 ; TickCount > (CYW) ?  C=1 if so (signed 16-bit difference)
-TICKPAST:
-        sec
-        lda CYW
+TICKPAST:                       ; C = 1: TickCount > CYW, i.e. CYW - GTICK < 0 as a 16-bit difference (GTICK wraps:
+        sec                     ;   a true signed compare of the two - as this was until 2026-12-01 - stopped kettles,
+        lda CYW                 ;   outlets ... from 11 minutes into a game, until GTICK came round again)
         sbc GTICK
         lda CYW+1
-        sbc GTICK+1             ; N: CYW - tick < 0
-        bvc :+
-        eor #$80
-:       asl                     ; C = sign
+        sbc GTICK+1
+        asl                     ; C = the difference's sign
         rts
 
 MOVEOUTLET:
@@ -1147,18 +1145,22 @@ TOGBIT: sec
         rts
 
 ; at room entry: objects switched over before keep their state (isOn := not isOn)
+; (the object number on the stack: FLIPOBJ uses CYW+1 - kept there, it jumped the loop past 16 and ran through
+; 255; found by the soak test 2026-11-30)
 TOGGLEIN:
         ldx #1
-@o:     stx CYW+1
-        txa
+@o:     txa
+        pha
         jsr TOGBIT
         and TOGGLED,y
         beq :+
-        lda CYW+1
+        pla
+        pha
         sec
         sbc #1
         jsr FLIPOBJ
-:       ldx CYW+1
+:       pla
+        tax
         inx
         cpx #17
         bne @o
