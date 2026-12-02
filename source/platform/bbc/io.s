@@ -27,11 +27,9 @@ LOADWAIT:
         bne :-
 LOADOK: rts
 
-; ---- disc files.  All the big ones are LZSA2-packed (tools/lzsa2.py, source/core/lzsa2.s):
-; loaded so that they end at PACKEND, then unpacked in place (groups, to LOADBUF) or into
-; bank 7 (backgrounds).  The decoder lives in bank 7 above the backgrounds (file DEC7).
-; Names ":<d>.G<house><nn>", ":<d>.H<house>", ":<d>.B<n>": d is the drive (side)
-; (houses: one file per house file, far7.s HOPEN; backgrounds: drive 0 of every disc)
+; ---- disc files.  All the big ones are LZSA2-packed (tools/lzsa2.py, source/core/lzsa2.s): loaded (or read) so that
+; they end at a fixed address, then unpacked.  The decoder lives in bank 7 above the backgrounds (file DEC7).
+; Backgrounds ":0.B<n>" (HAL_LOADBG); one file per house file, ":<d>.H<chain><n>" on drive d (far7.s HOPEN).
 PACKEND = $5800                 ; (the last 2 bytes of a packed file: its block's length)
 
 ; A = room - 1 -> its block of the house file, unpacked to LOADBUF (far7.s HROOM), unless it is there already
@@ -39,15 +37,7 @@ HAL_LOADGROUP:
         FARCALL HROOM
         rts
 
-; NAMEBUF = a packed file: load it (it ends at PACKEND) and unpack to X/Y.  Bank 7 stays
-; paged.
-PACKLOAD:
-        jsr PACKLD
-        lda #7
-        jsr HAL_PAGE
-        jmp LZSA2
-
-; ... the load only: SRC = the block, DP = X / Y
+; FILEBLK names a packed file: load it (it ends at PACKEND); SRC = its block, DP = X / Y (the caller unpacks)
 PACKLD: stx DP
         sty DP+1
         ldx #0
@@ -61,22 +51,6 @@ PACKLD: stx DP
         lda #>(PACKEND-2)
         sbc PACKEND-1
         sta SRC+1
-        rts
-
-; A = prefix, X = drive, Y = number (ASCII): NAMEBUF := ":<X>.<A><Y>" CR
-FNAME:  sta NAMEBUF+3
-        stx NAMEBUF+1
-        sty NAMEBUF+4
-        lda #':'
-        sta NAMEBUF
-        lda #'.'
-        sta NAMEBUF+2
-        lda #13
-        sta NAMEBUF+5
-        lda #<NAMEBUF
-        sta FILEBLK
-        lda #>NAMEBUF
-        sta FILEBLK+1
         rts
 
 ; OSFILE load of the name at FILEBLK: A = 0: to X/Y, else to the file's own address

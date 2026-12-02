@@ -187,9 +187,7 @@ SNDRUN: lda SNDNEW
         and #15
         ora #$F0
         jmp SNOUT
-@c:     cpx #$C0
-        bcc @end
-        txa
+@c:     txa
         and #$1F                ; $C0 silence / $E0 hold: this frame and NNNNN more
         sta SNDHOLD
         cpx #$E0

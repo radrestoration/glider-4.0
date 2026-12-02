@@ -229,8 +229,6 @@ OPUTCH: sec
         rts
 @clip:  sec
         rts
-@no:    clc
-        rts
 
 ; A = A * SCALE (1-4); keeps Y, clobbers X and T2
 MULSC:  ldx SCALE

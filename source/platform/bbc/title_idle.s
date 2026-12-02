@@ -125,7 +125,7 @@ NEWRAND:
 :       cmp #11
         bcc :+
         sbc #11
-        jmp :-
+        bcs :-                  ; (always)
 :       clc
         adc #1
 ; A = mode 1-11: the box, its 4 lines, the objects of modes 9-11, the enemy of modes 1-3 (drawn by DOANIM)

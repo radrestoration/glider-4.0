@@ -1409,7 +1409,7 @@ FLOATMAKE:
         bpl @row
         ldx FLR                 ; next character: + width + 1, clipped at 32
         sec
-        lda FONTW-32+32,x       ; (FONTW is indexed by character - 32)
+        lda FONTW,x             ; (x: the font index, character - 32)
         adc FLPX
         sta FLPX
         cmp #32

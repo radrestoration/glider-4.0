@@ -176,8 +176,6 @@ SCIO:   lda GO_K
         rts
 SCNAME: .byte ":0.HA0",13
 
-BLKSC:  lda #<SCBUF
-        ldy #>SCBUF
 ; A/Y = address -> GOBLK+X (4 bytes, high word &FFFF)
 BLKADR: sta GOBLK,x
         tya

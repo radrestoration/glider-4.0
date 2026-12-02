@@ -18,7 +18,7 @@
 ; - GetName: a plain screen in place of the dialog; typing replaces the old name at
 ;   first (the dialog had it selected), DELETE rubs out, RETURN is OK.
 ; Mac 60 Hz ticks -> 50 Hz vsyncs (TICKS).
-; Not yet: ClosingAnimation and the idle picture (house completed / WrapItUp), sounds.
+; ClosingAnimation (the house completed) is below; the idle mode is the title program's.
 
 .include "gfx.inc"
 .include "close_data.inc"

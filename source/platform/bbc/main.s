@@ -9,23 +9,22 @@
 ;
 ; Game logic follows G-PlayActive.p (Coordinate, SearchRects, Collision, GetInput holdKey,
 ; MoveGlider, DoSpecial) and G-PlaySetUp.p (AdvanceARoom, RetreatARoom, UpAFlight,
-; DownAFlight, Transport, OffAMortal, ResetGlider).  Milestone 1 implements the effects
-; crash, lift, drop, move (exits / ducts), fans (turning) and stairs.  The Mac runs this
-; loop at 30 fps (2 ticks), this port at 25 fps with the same per-frame steps.
+; DownAFlight, Transport, OffAMortal, ResetGlider).
+; The Mac runs this loop at 30 fps (2 ticks), this port at 25 fps with the same per-frame steps.
 ;
-; Room build (BUILDROOM): the room's group file (two rooms per file) is loaded with OSFILE
-; into main RAM at &3000 while the shadow screen is displayed; the background (PackBits
-; rows) is *SRLOADed into bank 7 only when it differs from the last one, unpacked row by
-; row and scattered into the clean room copy (column-major, 344 lines per byte column,
+; Room build (BUILDROOM): the room's block of the house file is read to main RAM and unpacked at &3000 while the
+; shadow screen is displayed; the background (PackBits rows) is *SRLOADed into bank 7 only when it differs from the
+; last one, unpacked row by row and scattered into the clean room copy (column-major, 344 lines per byte column,
 ; columns 0-39 in bank 4, 40-63 in bank 5), then the room's overlay (everything
 ; DrawAllObjects draws, prepared by tools/make_game.py) and its collectibles are applied.
 ;
-; Memory: variables &0400-&07FF, code &0E00-&2FFF; group file &3000-&57FF (main RAM,
+; Memory: variables &0400-&07FF, code &0E00-&2FFF; the room's data &3000-&57FF (main RAM,
 ; below both screens); banks 4/5 clean room, bank 5 also strip image, font, far code and
 ; the cycle picture cache (with bank 4 &B5C2-&BFFF); bank 6 sprites; bank 7 background.
 ; Assembled as one unit: this file .includes the core and the other platform files.
 ;
-; Keys: Z left  X right  (Mac: , and .)   T timing bar   R next room (test)
+; Keys: Z left, X right, RETURN battery, SPACE band (changeable on the title's Controls screen); P pause, then Q
+; ends the game.
         .setcpu "6502"          ; NMOS opcodes only: the headless test runs this in sim6502
 
 .include "core.inc"
@@ -97,7 +96,6 @@ FX_SH:  .res 1                  ; HAL_PUTCH
 FX_HI:  .res 1
 FX_LO:  .res 1
 FX_COL: .res 1
-RASTER: .res 1
 KEYPREV: .res 1
 ; drawing
 PATR:   .res 8
@@ -132,7 +130,6 @@ EL_YL:  .res 2*EL_MAX
 EL_YH:  .res 2*EL_MAX
 EL_IMG: .res 2*EL_MAX
 FILEBLK: .res 18
-NAMEBUF: .res 8                 ; ":d.Gknn" CR
 ROOMON: .res 1                  ; a room is on the screen (far7.s FADEOUT / FADEIN / WIPEIN)
 BGBLKS: .res 1                  ; BGSWITCH: blocks to go before the background's second half
 SNDBASSN: .res 1                ; sound.s SNDBASS: updates since the last duh-dum

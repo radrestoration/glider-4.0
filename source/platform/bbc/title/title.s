@@ -38,7 +38,6 @@ SPR_N:  .res 1                  ; sprite 0 / 1 being drawn
 SPR_WB: .res 1
 SPR_H:  .res 1
 SPR_C:  .res 1                  ; byte column (signed)
-SPR_R:  .res 1                  ; row
 SPR_Y:  .res 1
 PE:     .res 2                  ; UNPACKPE: the end of the packed part
 
@@ -57,7 +56,6 @@ SCOREVARS
 TSPRVARS
 LETUP:  .res 1
 IDLEVARS
-SCBUF_END:
 SPRBASE:                        ; TSPR is loaded here (the flyers, then the idle tips' pictures)
 
 .code
@@ -800,6 +798,10 @@ WAITKEY:
         beq @esc
         jsr SCANKEY
         cpx #$FF
+        beq @w
+        cpx #$37                ; P and Q are the game's pause / end keys: not for the four controls
+        beq @w
+        cpx #$10
         beq @w
         txa
         clc

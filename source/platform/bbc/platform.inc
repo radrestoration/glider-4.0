@@ -58,7 +58,6 @@ ROOMPACKEND = $7E00             ; a room's packed block ends here (main screen R
 
 OSWRCH  = $FFEE
 OSBYTE  = $FFF4
-OSWORD  = $FFF1
 OSCLI   = $FFF7
 OSFILE  = $FFDD
 OSFIND  = $FFCE
@@ -126,13 +125,13 @@ HAS_SOUND = 1
         .byte .ident(.sprintf("SNDID_%d", n))
 .endif
 .endmacro
-; SOUNDY table: the sound table,Y (SOUNDBYTEs); changes A
 ; SOUNDQUIET: wait for the sound to end before a disc access (BBC far7.s QUIET; the C64 needs none)
 .macro SOUNDQUIET
         FARCALL QUIET
 .endmacro
 .macro SOUNDROOM                 ; (the C64: is the sound window in this room's file)
 .endmacro
+; SOUNDY table: the sound table,Y (SOUNDBYTEs); changes A
 .macro SOUNDY table
         lda table,y
         sta SNDNEW
@@ -156,5 +155,4 @@ ULAPAL  = $FE21
 UV_T2L  = $FE68
 UV_T2H  = $FE69
 UV_ACR  = $FE6B
-UV_IFR  = $FE6D
 UV_IER  = $FE6E

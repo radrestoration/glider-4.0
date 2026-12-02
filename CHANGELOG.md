@@ -8,6 +8,8 @@ before publishing. Keep unreleased work under `## Unreleased`.
 
 ### BBC Master 128
 
+- The Controls screen no longer accepts P or Q: they pause and end the game, so a control on either would
+  have done both.
 - Every house: 11 houses (Combo House included) on six discs, each with the whole program.  "Choose house" on
   the title menu lists them with their discs; starting a game or showing the high scores asks for the house's
   disc if another one is in the drive.  Each house keeps its own high scores (in its file on the disc); the
