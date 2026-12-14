@@ -2,3 +2,4 @@ build/*
 mockup/*
 art/*
 *__pycache__*
+tools.cfg
