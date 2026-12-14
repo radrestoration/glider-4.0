@@ -11,6 +11,8 @@
 # the same file.
 -include tools.cfg
 tilde = $(patsubst ~%,$(HOME)%,$(1))
+RAD_TOOLS ?= $(firstword $(wildcard ../tools/rad-tools ../../tools/rad-tools ../../../tools/rad-tools ../rad-tools))
+override RAD_TOOLS := $(call tilde,$(RAD_TOOLS))
 ifneq ($(strip $(CC65_HOME)),)
 CC65_HOME := $(call tilde,$(CC65_HOME))
 export CC65_HOME
@@ -155,11 +157,10 @@ $(ZIPS):
 RELEASE_NAME    := glider
 RELEASE_ZIPS    := $(ZIPS)
 RELEASE_ZIPCMD  := $(ZIP)
-RAD_TOOLS ?= ../../tools/rad-tools
--include $(RAD_TOOLS)/release.mk
-ifeq ($(wildcard $(RAD_TOOLS)/release.mk),)
-release publish:
-	@echo "$@: needs the rad-tools folder next to the ports' folder (or RAD_TOOLS=/path/to/rad-tools)" >&2; exit 1
+-include $(RAD_TOOLS)/mk/port.mk
+ifndef RAD_PORT_MK
+release publish check-release:
+	@echo "$@: needs rad-tools (RAD_TOOLS=/path/to/rad-tools in tools.cfg, or a tools/rad-tools folder beside the ports)" >&2; exit 1
 endif
 
 clean: ## remove build products (not the shared data)

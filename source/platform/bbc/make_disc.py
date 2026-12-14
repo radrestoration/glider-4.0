@@ -13,9 +13,8 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-sys.path.insert(0, os.path.expanduser(os.environ.get("SIM6502_DIR", "~/retro/ports/petscii-robots-bbc/tools")))
-from make_bbc_ssd import build_ssd  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+from dfs import build_ssd  # noqa: E402                         (stand-in for rad-tools bbc/dfs.py)
 import bbc_assets as ba  # noqa: E402
 
 TRACK = 10 * 256

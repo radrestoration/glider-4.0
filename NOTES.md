@@ -1126,3 +1126,6 @@ bass 35 ...: ~200 bytes in every room) in PLAYCOPY / PLAYWIN's tail (74 + 68 spa
 the clip masks computed (MIRCOLM 80), an overlay area big enough (the build code at $C000 moved up past the load
 buffer is not possible: WIPEIN / PLAYWIN must stay below the screen).  The Rising Sun (-474 worst) needs about all of
 them.
+
+## Shared code, second round (2026-12-14)
+The tests and `make_disc.py` no longer reach into the petscii-robots-bbc port for `sim6502` / `make_bbc_ssd` (`SIM6502_DIR`): `tools/sim6502.py` and `tools/dfs.py` are stand-ins for rad-tools `common/sim6502.py` and `bbc/dfs.py`, `lzsa2_test.py` takes ca65 / ld65 from `toolcfg`. Finding rad-tools: `tools/radtools.py` (generated bootstrap), the standard Makefile search and `mk/port.mk` (release, publish, check-release). Built: all six BBC discs, both C64 discs, the C64 PRG and both zips' contents are byte-identical to before.

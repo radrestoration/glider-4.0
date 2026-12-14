@@ -23,7 +23,6 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 B = os.path.join(ROOT, "build")
-sys.path.insert(0, os.path.expanduser(os.environ.get("SIM6502_DIR", "~/retro/ports/petscii-robots-bbc/tools")))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 from sim6502 import CPU  # noqa: E402
 import house as housemod  # noqa: E402

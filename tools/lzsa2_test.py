@@ -12,13 +12,12 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, os.path.expanduser(os.environ.get("SIM6502_DIR", "~/retro/ports/petscii-robots-bbc/tools")))
 sys.path.insert(0, HERE)
 from sim6502 import CPU  # noqa: E402
 import lzsa2  # noqa: E402
 
-CA65 = os.path.expanduser(os.environ.get("CA65", "~/retro/emulators/cc65/bin/ca65"))
-LD65 = os.path.expanduser(os.environ.get("LD65", "~/retro/emulators/cc65/bin/ld65"))
+import toolcfg  # noqa: E402
+CA65, LD65 = toolcfg.tool("CA65"), toolcfg.tool("LD65")        # (CC65_HOME / CA65 / LD65 in tools.cfg, else PATH)
 STUB = """
 .setcpu "6502"
 .zeropage
