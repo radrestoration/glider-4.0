@@ -106,7 +106,7 @@ bbc-test: $(BBC_PRG) ## headless check of the BBC build: every room build + a fl
 	$(PYTHON) source/platform/bbc/sim_test.py $(ROOMS)
 
 # ---- C64
-build/c64/c64_data.inc: tools/c64_assets.py tools/make_data.py tools/render_room.py
+build/c64/c64_data.inc: tools/c64_assets.py $(DATA_TOOLS) $(DATA_DONE)
 	$(PYTHON) tools/c64_assets.py
 
 c64: $(C64_PRG) ## C64 program (prototype)
