@@ -62,7 +62,8 @@ build/bbc/sound_data.inc build/bbc/sound_ids.inc &: tools/sound_pack.py tools/so
 	$(PYTHON) tools/sound_pack.py
 
 bbc: $(BBC_PRG) ## BBC Master program (build/bbc/GLIDER)
-$(BBC_PRG): $(CORE) $(BBC_SRC) $(DATA_DONE) build/bbc/bbc_data.inc build/bbc/sound_data.inc
+# build/bbc/title_data.inc: tools/title_assets.py also writes build/bbc/close_data.inc, which gover.s includes
+$(BBC_PRG): $(CORE) $(BBC_SRC) $(DATA_DONE) build/bbc/bbc_data.inc build/bbc/sound_data.inc build/bbc/title_data.inc
 	$(CA65) -g -I source/core -I source/platform/bbc -I build/data -I build/bbc \
 	    --bin-include-dir build/data \
 	    -o build/bbc/glider.o source/platform/bbc/main.s
