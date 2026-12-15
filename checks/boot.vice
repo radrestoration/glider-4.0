@@ -1,0 +1,10 @@
+# Glider 4.0 (C64): boot the d81, wait for the menu, start a game and
+# check the first room. The menu shows about 2800 frames after boot.
+# A press much later than this was not seen in testing, so press soon
+# after the menu is up.
+boot build/glider-c64.d81
+frames 2950
+shot menu dots 200
+press fire 10
+frames 1800
+shot room dots 200
